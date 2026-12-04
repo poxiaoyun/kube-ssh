@@ -142,7 +142,7 @@ setting.
 | Transport    | Stream data path                                                    | Kubernetes API server role                                      | Additional requirements                                      | Intended use                                      |
 | ------------ | ------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------- |
 | `apiserver` | Gateway → `pods/exec` or `pods/portforward` → container             | Control plane and all SSH stream data                           | Gateway RBAC for `pods/exec` and `pods/portforward`           | Default, simplest deployment                      |
-| `cri`       | Gateway → node HostIP over mTLS → `kube-ssh-node` → CRI → container | Pod/policy/Secret watch, target lookup, SAR, and other control traffic only | Node DaemonSet, CRI socket access, mTLS PKI, node reachability | High-volume SSH sessions that should bypass the API server |
+| `cri`       | Gateway → node HostIP over TLS → `kube-ssh-node` → CRI → container | Pod/policy/Secret watch, target lookup, SAR, and other control traffic only | Node DaemonSet, CRI socket access, node serving certificate, gateway auth key or token, node reachability | High-volume SSH sessions that should bypass the API server |
 
 Both transports support the same SSH protocol capabilities. The difference is the
 transport layer:
@@ -163,11 +163,46 @@ Select the mode with one of the following equivalent settings:
 | Environment           | `MANAGED_TRANSPORT=apiserver` or `cri`         |
 
 `apiserver` is the default. When Helm selects `cri`, the chart also deploys
-the `kube-ssh-node` DaemonSet, mounts the configured CRI socket and mTLS
-Secret, and omits `pods/exec` and `pods/portforward` from the gateway
-ClusterRole. A manually configured gateway also needs `--cri-port`,
-`--cri-server-name`, `--cri-ca-file`, `--cri-cert-file`, and
-`--cri-key-file`.
+the `kube-ssh-node` DaemonSet, mounts the configured CRI socket and node
+serving certificate, and omits `pods/exec` and `pods/portforward` from the
+gateway ClusterRole. A manually configured gateway needs `--node-server-name` and
+one node authentication mode; the node port defaults to `10443` and the CA
+bundle defaults to `/etc/kube-ssh/node-tls/ca.crt`.
+
+The gateway proves its identity to `kube-ssh-node` with one of three modes:
+
+| Mode | Gateway credential | Node verification |
+| --- | --- | --- |
+| `kubernetes` | Projected ServiceAccount token | OIDC with the in-cluster JWKS endpoint and default audience |
+| `oidc` | Projected ServiceAccount token or any OIDC JWT | `iss`, `aud`, `sub`, expiry, and RS256 signature from JWKS |
+| `signed` | Ed25519 private key | Ed25519 signature over the request method, URI, key ID, timestamp, and nonce |
+
+`kubernetes` is the shortcut for the in-cluster case: it defaults the JWKS
+endpoint to `https://kubernetes.default.svc/openid/v1/jwks` and the audience to
+`kube-ssh-node`, and still requires the gateway ServiceAccount subject. Set
+`issuer` explicitly to pin the token issuer as well. `oidc` suits Kubernetes
+with a non-default issuer and any deployment with an OIDC provider. `signed`
+suits air-gapped or non-Kubernetes deployments without an identity provider;
+only the gateway holds the private key, and nodes hold public keys. The mode
+is required and never falls back. TLS still protects the stream and lets the
+gateway verify the node serving certificate.
+
+For `oidc`, the node reads the issuer discovery document and JWKS and caches
+the keys. The gateway presents the token from `--node-auth-oidc-token-file`.
+For `signed`, the gateway signs every request from
+`--node-auth-signed-private-key-file`, and the node verifies it against
+`--node-auth-signed-public-key-file`. Node-side OIDC settings are
+`--node-auth-oidc-issuer`, `--node-auth-oidc-audience`,
+`--node-auth-oidc-subject`, and the optional
+`--node-auth-oidc-jwks-url` and `--node-auth-oidc-jwks-token-file`.
+
+The discovery document and JWKS are Kubernetes non-resource URLs, so reading
+them requires authorization. The built-in
+`system:service-account-issuer-discovery` ClusterRole grants `get` on both
+and is bound to service accounts by default. When `kubeSsh.rbac.create` is
+true, the chart also creates a dedicated ClusterRole and binding for the node
+ServiceAccount. If RBAC creation is disabled, grant the node ServiceAccount
+`get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`.
 
 ## Node data plane
 
@@ -176,7 +211,7 @@ path:
 
 ```text
 OpenSSH client -> kube-ssh gateway -> node HostIP:10443 -> CRI v1 streaming -> container
-                                      (mutual TLS)
+                                      (TLS + OIDC or Ed25519 signature)
 
 Kubernetes API server <- Pod watch/get, Access policy, Secret watch, SAR only
 ```
@@ -204,15 +239,23 @@ helm upgrade --install kube-ssh ./deploy/kube-ssh \
 ```
 
 When `kubeSsh.node.tls.existingSecret` is empty, Helm creates and preserves a
-release-scoped CA and a certificate shared by the Node server and Gateway
-client. For
-operator-managed PKI, set `existingSecret` to a standard TLS Secret containing
-`ca.crt`, `tls.crt`, and `tls.key`. The node server and gateway client use the
-same certificate; its SAN must cover the configured Node server name and its
-common name must match `kubeSsh.node.expectedClientName`. The node process
-dynamically reloads its serving certificate and client CA when the mounted
-files change, so new connections use rotated credentials without restarting
-the DaemonSet.
+release-scoped CA and a node serving certificate. For operator-managed PKI,
+set `existingSecret` to a standard TLS Secret containing `ca.crt`, `tls.crt`,
+and `tls.key`; the certificate SAN must cover the configured Node server
+name. The gateway mounts only `ca.crt`. The node process reloads its serving
+certificate when the mounted files change, so new connections use rotated
+credentials without restarting the DaemonSet.
+
+The chart defaults to `kubernetes`: it issues the gateway a projected
+ServiceAccount token with the `kube-ssh-node` audience and grants the node
+read access to the in-cluster JWKS endpoint. Set
+`kubeSsh.node.auth.mode=signed` and
+`kubeSsh.node.auth.signed.existingSecret` for Ed25519 signatures; the Secret
+contains `private.pem` for the gateway and `public.pem` for nodes. The binary
+also supports `oidc` for manual deployments. Add flags not exposed as values through
+`kubeSsh.extraArgs` for the gateway and `kubeSsh.node.extraArgs` for the node.
+Policy defaults come from the binary; pass `--policy-*` flags through
+`kubeSsh.extraArgs`.
 
 The DaemonSet mounts the host `/run` directory read-only. When
 `kubeSsh.node.runtimeEndpoints` is empty, the Node process checks common
@@ -257,12 +300,12 @@ kubectl apply -f deploy/install.yaml
 
 Every `kube-ssh` command-line flag can also be set through an environment
 variable by uppercasing its name and replacing `-` with `_`. Command-line
-flags take precedence over environment variables.
+flags take precedence over environment variables. The same mapping applies to
+`kube-ssh-node`.
 
 ```bash
 LISTEN_ADDRESS=:2222 \
-ACCESS_POLICY_ENABLED=true \
-AUTHORIZATION_KUBERNETES_SAR=true \
+METRICS_LISTEN_ADDRESS=:8080 \
 kube-ssh
 ```
 

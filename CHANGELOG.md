@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Replace mutual TLS node authentication with selectable `kubernetes`,
+  `oidc`, and `signed` modes. The `kubernetes` mode validates the gateway's
+  projected ServiceAccount token with the in-cluster JWKS endpoint.
+- Rename gateway node transport flags: `--cri-port`, `--cri-server-name`,
+  `--cri-ca-file` become `--node-port`, `--node-server-name`,
+  `--node-ca-file`.
+- The Helm chart always configures the `kubernetes` authentication mode.
+  Node TLS remains server-only; the gateway mounts only the node CA.
+- Move policy, authentication, authorization, Access policy, helper, and SSH
+  proxy timeout defaults into the gateway binary. The chart only renders
+  deployment-specific settings.
+
+### Removed
+
+- Mutual TLS client authentication and its flags: `--cri-cert-file`,
+  `--cri-key-file`, `--tls-ca-file`, and `--tls-client-name`.
+- `kubeSsh.node.expectedClientName` and the shared node/gateway certificate
+  layout.
+- Chart values for policy, authentication, authorization, Access policy,
+  helper, external SSH timeout, metrics path, and node management port.
+
 ## [1.1.0] - 2026-09-08
 
 ### Added

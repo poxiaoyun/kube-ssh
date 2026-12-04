@@ -865,9 +865,8 @@ spec:
               value: "{NodeIP}:30022"
             - name: METRICS_LISTEN_ADDRESS
               value: ":8080"
-            - name: HELPER_PATH
-              value: /usr/local/bin/kube-ssh-helper
-            # Kubernetes deployment defaults differ from standalone mode.
+            - name: MANAGED_TRANSPORT
+              value: "apiserver"
             - name: ACCESS_POLICY_ENABLED
               value: "true"
             - name: AUTHORIZATION_ALLOW_ALL

@@ -6,11 +6,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +16,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,124 +113,21 @@ func TestExecPreservesPodLookupCause(t *testing.T) {
 
 func newTransport(t *testing.T, client kubernetes.Interface) *cri.Transport {
 	t.Helper()
-	transport, err := cri.New(client, cri.Options{
-		ServerName: "kube-ssh-node", CAFile: "ca.crt", CertFile: "client.crt", KeyFile: "client.key",
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("test-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transport, err := cri.New(client, cri.NodeOptions{
+		ServerName: "kube-ssh-node", CAFile: "ca.crt",
+		Auth: cri.AuthOptions{
+			Mode: cri.AuthModeOIDC,
+			OIDC: cri.OIDCAuthOptions{Audience: cri.DefaultOIDCAudience, TokenFile: tokenFile},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return transport
-}
-
-func TestTransportAuthenticatesNodeStreams(t *testing.T) {
-	certificate, key := nodeCertificate(t)
-	otherCertificate, _ := nodeCertificate(t)
-	identity, err := tls.X509KeyPair(certificate, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	roots.AppendCertsFromPEM(certificate)
-	dir := t.TempDir()
-	for name, data := range map[string][]byte{"tls.crt": certificate, "tls.key": key, "other.crt": otherCertificate} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	for _, host := range []string{"127.0.0.1", "::1"} {
-		t.Run(host, func(t *testing.T) {
-			listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
-			if err != nil {
-				if host == "::1" {
-					t.Skipf("IPv6 loopback is unavailable: %v", err)
-				}
-				t.Fatal(err)
-			}
-			var requests atomic.Int32
-			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				if len(r.TLS.VerifiedChains) == 0 || r.TLS.ServerName != "kube-ssh-node" {
-					t.Errorf("node request has no verified client identity or unexpected server name")
-				}
-				http.Error(w, "authenticated node request", http.StatusForbidden)
-			}))
-			server.Listener.Close()
-			server.Listener = listener
-			server.TLS = &tls.Config{Certificates: []tls.Certificate{identity}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
-			server.Config.ErrorLog = log.New(io.Discard, "", 0)
-			server.StartTLS()
-			defer server.Close()
-			address := listener.Addr().
-				String()
-			_, portText, err := net.SplitHostPort(address)
-			if err != nil {
-				t.Fatal(err)
-			}
-			port, err := strconv.Atoi(portText)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "app", UID: "uid-1"},
-				Spec:       corev1.PodSpec{NodeName: "node-a"},
-				Status:     corev1.PodStatus{Phase: corev1.PodRunning, HostIP: host},
-			}
-			tgt := podtarget.Bind(pod, "app")
-			for _, operation := range []string{"exec", "helper", "portforward"} {
-				for _, scenario := range []string{"mTLS", "wrong server name", "untrusted CA", "missing CA", "missing client key"} {
-					t.Run(operation+"/"+scenario, func(t *testing.T) {
-						options := cri.Options{
-							Port: port, ServerName: "kube-ssh-node",
-							CAFile: filepath.Join(dir, "tls.crt"), CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key"),
-						}
-						switch scenario {
-						case "wrong server name":
-							options.ServerName = "other-node"
-						case "untrusted CA":
-							options.CAFile = filepath.Join(dir, "other.crt")
-						case "missing CA":
-							options.CAFile = filepath.Join(dir, "missing.crt")
-						case "missing client key":
-							options.KeyFile = filepath.Join(dir, "missing.key")
-						}
-						transport, err := cri.New(fake.NewSimpleClientset(pod), options)
-						if err != nil {
-							t.Fatal(err)
-						}
-						ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-						defer cancel()
-						before := requests.Load()
-						switch operation {
-						case "exec":
-							_, err = transport.Exec(ctx, backend.ExecRequest{Target: tgt, Command: []string{"true"}})
-						case "helper":
-							_, err = transport.ExecHelper(ctx, backend.HelperExecRequest{StreamRequest: backend.StreamRequest{Target: tgt}, Capability: "conn"})
-						case "portforward":
-							_, err = transport.PortForward(ctx, backend.PodPortForwardRequest{Target: tgt, Port: 8080})
-						}
-						if err == nil {
-							t.Fatal("expected node rejection or TLS failure")
-						}
-						if scenario == "mTLS" {
-							if requests.Load()-before != 1 || !strings.Contains(err.Error(), "authenticated node request") {
-								t.Fatalf("request did not reach authenticated node handler: %v", err)
-							}
-							return
-						}
-						if requests.Load() != before {
-							t.Fatal("invalid TLS configuration reached the node handler")
-						}
-						if scenario == "missing CA" || scenario == "missing client key" {
-							if !errors.Is(err, os.ErrNotExist) {
-								t.Fatalf("error = %v, want missing TLS file", err)
-							}
-						}
-					})
-				}
-			}
-		})
-	}
 }
 
 func TestPortForwardCloseWriteDrainsResponse(t *testing.T) {
@@ -347,10 +241,8 @@ func openNodePortForward(t *testing.T, ctx context.Context, serve func(data, err
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots := x509.NewCertPool()
-	roots.AppendCertsFromPEM(certificate)
 	dir := t.TempDir()
-	for name, contents := range map[string][]byte{"tls.crt": certificate, "tls.key": key} {
+	for name, contents := range map[string][]byte{"tls.crt": certificate, "tls.key": key, "token": []byte("test-token")} {
 		if err := os.WriteFile(filepath.Join(dir, name), contents, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -389,7 +281,7 @@ func openNodePortForward(t *testing.T, ctx context.Context, serve func(data, err
 		serve(streams[corev1.StreamTypeData], streams[corev1.StreamTypeError])
 		<-connection.CloseChan()
 	}))
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{identity}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{identity}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	address := server.Listener.Addr().
@@ -407,9 +299,13 @@ func openNodePortForward(t *testing.T, ctx context.Context, serve func(data, err
 		Spec:       corev1.PodSpec{NodeName: "node-a"},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning, HostIP: host},
 	}
-	transport, err := cri.New(fake.NewSimpleClientset(pod), cri.Options{
+	transport, err := cri.New(fake.NewSimpleClientset(pod), cri.NodeOptions{
 		Port: port, ServerName: "kube-ssh-node",
-		CAFile: filepath.Join(dir, "tls.crt"), CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key"),
+		CAFile: filepath.Join(dir, "tls.crt"),
+		Auth: cri.AuthOptions{
+			Mode: cri.AuthModeOIDC,
+			OIDC: cri.OIDCAuthOptions{Audience: cri.DefaultOIDCAudience, TokenFile: filepath.Join(dir, "token")},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -21,9 +21,9 @@ type UsernameResolver struct{}
 
 // ResolverOptions configures Pod lookup and container-selection policy.
 type ResolverOptions struct {
-	Pods                 PodGetter
-	DefaultContainerMode string
-	LimitContainerMode   string
+	Pods                 PodGetter `json:"pods,omitempty"`
+	DefaultContainerMode string    `json:"defaultContainerMode,omitempty"`
+	LimitContainerMode   string    `json:"limitContainerMode,omitempty"`
 }
 
 // BindingResolver resolves a logical Pod target to one live Pod instance and

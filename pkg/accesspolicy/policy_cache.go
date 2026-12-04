@@ -20,9 +20,10 @@ type PolicyCache struct {
 	gatewayClassName string
 }
 
+// PolicyCacheOptions configures Access credential and policy lookup.
 type PolicyCacheOptions struct {
-	Namespace        string
-	GatewayClassName string
+	Namespace        string `json:"namespace,omitempty"`
+	GatewayClassName string `json:"gatewayClassName,omitempty"`
 }
 
 func NewPolicyCache(accessIndexer, secretIndexer cache.Indexer, options PolicyCacheOptions) *PolicyCache {

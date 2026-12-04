@@ -146,25 +146,20 @@ spec:
             - name: METRICS_LISTEN_ADDRESS
               value: {{ printf ":%v" .Values.kubeSsh.containerPorts.metrics | quote }}
             {{- end }}
-            - name: HELPER_PATH
-              value: /usr/local/bin/kube-ssh-helper
-            {{- if eq .Values.kubeSsh.managed.transport "cri" }}
             - name: MANAGED_TRANSPORT
-              value: cri
-            {{- if ne (toString .Values.kubeSsh.managed.cri.port) "10443" }}
-            - name: CRI_PORT
-              value: {{ .Values.kubeSsh.managed.cri.port | quote }}
-            {{- end }}
-            - name: CRI_SERVER_NAME
+              value: {{ .Values.kubeSsh.managed.transport | quote }}
+            {{- if eq .Values.kubeSsh.managed.transport "cri" }}
+            - name: NODE_SERVER_NAME
               value: {{ include "kube-ssh.nodeServerName" . | quote }}
-            - name: CRI_CA_FILE
-              value: /etc/kube-ssh/node-tls/ca.crt
-            - name: CRI_CERT_FILE
-              value: /etc/kube-ssh/node-tls/tls.crt
-            - name: CRI_KEY_FILE
-              value: /etc/kube-ssh/node-tls/tls.key
+            - name: NODE_CA_FILE
+              value: {{ printf "%s/ca.crt" .Values.kubeSsh.node.tls.mountPath | quote }}
+            - name: NODE_AUTH_MODE
+              value: {{ .Values.kubeSsh.node.auth.mode | quote }}
+            {{- if eq .Values.kubeSsh.node.auth.mode "signed" }}
+            - name: NODE_AUTH_SIGNED_PRIVATE_KEY_FILE
+              value: /etc/kube-ssh/node-auth/private.pem
             {{- end }}
-            # Kubernetes deployment defaults differ from standalone mode.
+            {{- end }}
             - name: ACCESS_POLICY_ENABLED
               value: "true"
             - name: AUTHORIZATION_ALLOW_ALL
@@ -198,8 +193,17 @@ spec:
             {{- end }}
             {{- if eq .Values.kubeSsh.managed.transport "cri" }}
             - name: node-tls
-              mountPath: /etc/kube-ssh/node-tls
+              mountPath: {{ .Values.kubeSsh.node.tls.mountPath }}
               readOnly: true
+            {{- if eq .Values.kubeSsh.node.auth.mode "kubernetes" }}
+            - name: node-auth-token
+              mountPath: /var/run/secrets/kube-ssh/node-auth
+              readOnly: true
+            {{- else if eq .Values.kubeSsh.node.auth.mode "signed" }}
+            - name: node-auth-signed
+              mountPath: /etc/kube-ssh/node-auth
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- with .Values.kubeSsh.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -224,10 +228,22 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
-              - key: tls.crt
-                path: tls.crt
-              - key: tls.key
-                path: tls.key
+        {{- if eq .Values.kubeSsh.node.auth.mode "kubernetes" }}
+        - name: node-auth-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: "kube-ssh-node"
+                  expirationSeconds: 3600
+                  path: token
+        {{- else if eq .Values.kubeSsh.node.auth.mode "signed" }}
+        - name: node-auth-signed
+          secret:
+            secretName: {{ required "kubeSsh.node.auth.signed.existingSecret is required for signed mode" .Values.kubeSsh.node.auth.signed.existingSecret }}
+            items:
+              - key: private.pem
+                path: private.pem
+        {{- end }}
         {{- end }}
         {{- with .Values.kubeSsh.extraVolumes }}
         {{- toYaml . | nindent 8 }}

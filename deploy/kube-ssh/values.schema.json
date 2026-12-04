@@ -10,11 +10,7 @@
           "type": "array",
           "title": "Advertise addresses",
           "description": "Optional externally reachable host:port addresses published to Access status. Multiple addresses are supported. When omitted, a NodePort Service publishes {NodeIP}:<nodePort> automatically.",
-          "examples": [
-            [
-              "ssh.example.com:2222"
-            ]
-          ],
+          "examples": [["ssh.example.com:2222"]],
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -29,11 +25,8 @@
             "transport": {
               "type": "string",
               "title": "Pod SSH transport",
-              "description": "Selects how Pod SSH operations reach target containers. CRI uses automatic runtime discovery and Chart-managed mTLS by default; no additional configuration is needed for standard runtime socket paths.",
-              "enum": [
-                "apiserver",
-                "cri"
-              ],
+              "description": "Selects how Pod SSH operations reach target containers.",
+              "enum": ["apiserver", "cri"],
               "x-enum": [
                 {
                   "name": "API Server",
@@ -42,61 +35,94 @@
                 },
                 {
                   "name": "CRI",
-                  "description": "Sends streams over mTLS to kube-ssh-node on the target node, then uses CRI. High-volume data bypasses the API server and never falls back to the API Server transport.",
+                  "description": "Sends streams over TLS to kube-ssh-node on the target node, then uses CRI. High-volume data bypasses the API server and never falls back to the API Server transport.",
                   "value": "cri"
                 }
-              ],
-              "default": "apiserver"
+              ]
+            },
+            "node": {
+              "type": "object",
+              "properties": {
+                "serverName": {"type": "string"}
+              }
+            }
+          }
+        },
+        "node": {
+          "type": "object",
+          "title": "Node-local CRI data plane",
+          "properties": {
+            "runtimeEndpoints": {
+              "type": "array",
+              "title": "CRI runtime endpoints",
+              "description": "Candidate CRI v1 Unix endpoints checked in order. Leave empty to probe common containerd, CRI-O, K3s, K0s, and cri-dockerd paths.",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^unix:///"
+              }
+            },
+            "extraArgs": {
+              "type": "array",
+              "title": "Additional node flags",
+              "description": "Extra command-line flags for kube-ssh-node, for example --runtime-timeout=30s.",
+              "items": {"type": "string"}
+            },
+            "auth": {
+              "type": "object",
+              "title": "Node authentication",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": ["kubernetes", "signed"]
+                },
+                "signed": {
+                  "type": "object",
+                  "properties": {
+                    "existingSecret": {"type": "string"}
+                  }
+                }
+              }
+            },
+            "tls": {
+              "type": "object",
+              "properties": {
+                "existingSecret": {
+                  "type": "string",
+                  "title": "Existing node TLS Secret",
+                  "description": "Uses an operator-managed Secret containing ca.crt, tls.crt, and tls.key. The certificate is the node serving identity; its SAN must cover the Node server name. Leave empty to let Helm generate and preserve the credentials."
+                },
+                "mountPath": {
+                  "type": "string",
+                  "minLength": 1,
+                  "title": "Certificate mount path",
+                  "description": "Directory where ca.crt, tls.crt, and tls.key are mounted for the gateway and node."
+                }
+              }
             }
           }
         },
         "service": {
           "type": "object",
           "title": "Service",
-          "allOf": [
-            {
+          "properties": {
+            "type": {
+              "type": "string",
+              "title": "Service type",
+              "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
+            },
+            "nodePorts": {
+              "type": "object",
               "properties": {
-                "type": {
-                  "type": "string",
-                  "title": "Service type",
-                  "enum": [
-                    "ClusterIP",
-                    "NodePort",
-                    "LoadBalancer"
-                  ]
-                }
-              },
-              "if": {
-                "properties": {
-                  "type": {
-                    "enum": [
-                      "NodePort",
-                      "LoadBalancer"
-                    ]
-                  }
-                },
-                "required": [
-                  "type"
-                ]
-              },
-              "then": {
-                "properties": {
-                  "nodePorts": {
-                    "type": "object",
-                    "properties": {
-                      "ssh": {
-                        "type": "integer",
-                        "title": "SSH node port",
-                        "default": 30022,
-                        "minimum": 30000,
-                        "maximum": 32767
-                      }
-                    }
-                  }
+                "ssh": {
+                  "type": "integer",
+                  "title": "SSH node port",
+                  "minimum": 30000,
+                  "maximum": 32767
                 }
               }
             }
-          ]
+          }
         }
       }
     }

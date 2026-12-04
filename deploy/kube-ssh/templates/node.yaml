@@ -27,6 +27,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      serviceAccountName: {{ include "kube-ssh.nodeServiceAccountName" . }}
       automountServiceAccountToken: false
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
@@ -40,26 +41,39 @@ spec:
           image: {{ include "kube-ssh.image" . | quote }}
           imagePullPolicy: {{ .Values.kubeSsh.image.pullPolicy | quote }}
           command: [/usr/local/bin/kube-ssh-node]
+          {{- with .Values.kubeSsh.node.extraArgs }}
           args:
-            - --listen-address=:{{ .Values.kubeSsh.managed.cri.port }}
-            - --management-listen-address=:{{ .Values.kubeSsh.node.managementPort }}
-            {{- range .Values.kubeSsh.node.runtimeEndpoints }}
-            - --runtime-endpoint={{ . }}
-            {{- end }}
-            - --tls-ca-file=/etc/kube-ssh/node-tls/ca.crt
-            - --tls-cert-file=/etc/kube-ssh/node-tls/tls.crt
-            - --tls-key-file=/etc/kube-ssh/node-tls/tls.key
-            - --tls-client-name={{ .Values.kubeSsh.node.expectedClientName }}
-            {{- with .Values.kubeSsh.node.extraArgs }}
             {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            {{- with .Values.kubeSsh.node.runtimeEndpoints }}
+            - name: RUNTIME_ENDPOINT
+              value: {{ join " " . | quote }}
+            {{- end }}
+            - name: TLS_CERT_FILE
+              value: {{ printf "%s/tls.crt" .Values.kubeSsh.node.tls.mountPath | quote }}
+            - name: TLS_KEY_FILE
+              value: {{ printf "%s/tls.key" .Values.kubeSsh.node.tls.mountPath | quote }}
+            - name: NODE_AUTH_MODE
+              value: {{ .Values.kubeSsh.node.auth.mode | quote }}
+            {{- if eq .Values.kubeSsh.node.auth.mode "kubernetes" }}
+            - name: NODE_AUTH_OIDC_SUBJECT
+              value: {{ include "kube-ssh.nodeAuthSubject" . | quote }}
+            - name: NODE_AUTH_OIDC_CA_FILE
+              value: /etc/kube-ssh/node-auth/ca.crt
+            - name: NODE_AUTH_OIDC_JWKS_TOKEN_FILE
+              value: /etc/kube-ssh/node-auth/token
+            {{- else if eq .Values.kubeSsh.node.auth.mode "signed" }}
+            - name: NODE_AUTH_SIGNED_PUBLIC_KEY_FILE
+              value: /etc/kube-ssh/node-auth/public.pem
             {{- end }}
           ports:
             - name: stream
-              containerPort: {{ .Values.kubeSsh.managed.cri.port }}
-              hostPort: {{ .Values.kubeSsh.managed.cri.port }}
+              containerPort: 10443
+              hostPort: 10443
               protocol: TCP
             - name: management
-              containerPort: {{ .Values.kubeSsh.node.managementPort }}
+              containerPort: 18080
               protocol: TCP
           livenessProbe:
             httpGet:
@@ -77,14 +91,19 @@ spec:
             runAsUser: 0
             capabilities:
               drop: [ALL]
+          {{- with .Values.kubeSsh.node.resources }}
           resources:
-            {{- toYaml .Values.kubeSsh.node.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: runtime-sockets
               mountPath: /run
               readOnly: true
             - name: node-tls
-              mountPath: /etc/kube-ssh/node-tls
+              mountPath: {{ .Values.kubeSsh.node.tls.mountPath }}
+              readOnly: true
+            - name: node-auth
+              mountPath: /etc/kube-ssh/node-auth
               readOnly: true
       volumes:
         - name: runtime-sockets
@@ -96,12 +115,30 @@ spec:
             secretName: {{ include "kube-ssh.nodeTLSSecretName" . }}
             defaultMode: 0400
             items:
-              - key: ca.crt
-                path: ca.crt
               - key: tls.crt
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+        {{- if eq .Values.kubeSsh.node.auth.mode "kubernetes" }}
+        - name: node-auth
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+        {{- else if eq .Values.kubeSsh.node.auth.mode "signed" }}
+        - name: node-auth
+          secret:
+            secretName: {{ required "kubeSsh.node.auth.signed.existingSecret is required for signed mode" .Values.kubeSsh.node.auth.signed.existingSecret }}
+            items:
+              - key: public.pem
+                path: public.pem
+        {{- end }}
       {{- with .Values.kubeSsh.node.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

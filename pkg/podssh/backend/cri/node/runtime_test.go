@@ -2,9 +2,6 @@ package node
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
 	"io"
 	"net"
@@ -18,7 +15,6 @@ import (
 	"google.golang.org/grpc"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
 )
 
 type fakeRuntime struct {
@@ -114,12 +110,12 @@ func TestExecHandlerResolvesCRIAndProxies(t *testing.T) {
 		execURL:    streaming.URL,
 	}
 	server := &server{
-		options: Options{ExpectedClientName: cri.DefaultClientName},
+		auth:    testAuthenticator{token: "test-token"},
 		runtime: runtime,
 		metrics: metrics.NewPrometheusRecorder(nil, metrics.PrometheusOptions{Namespace: "test_node"}),
 	}
 	request := httptest.NewRequest(http.MethodPost, "/v1/exec/default/app/uid-1/main?command=echo&command=ok&stdout=true", nil)
-	request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Subject: pkix.Name{CommonName: cri.DefaultClientName}}}}
+	request.Header.Set("Authorization", "test-token")
 	response := httptest.NewRecorder()
 	server.streamHandler().
 		ServeHTTP(response, request)
@@ -131,16 +127,32 @@ func TestExecHandlerResolvesCRIAndProxies(t *testing.T) {
 	}
 }
 
-func TestStreamHandlerRejectsWrongClientIdentity(t *testing.T) {
-	server := &server{options: Options{ExpectedClientName: cri.DefaultClientName}}
-	request := httptest.NewRequest(http.MethodPost, "/v1/exec/default/app/uid-1/main", nil)
-	request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Subject: pkix.Name{CommonName: "other"}}}}
-	response := httptest.NewRecorder()
-	server.streamHandler().
-		ServeHTTP(response, request)
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
+func TestStreamHandlerRejectsUnauthenticatedPeer(t *testing.T) {
+	server := &server{auth: testAuthenticator{token: "test-token"}}
+	for name, header := range map[string]string{"missing": "", "wrong": "wrong-token"} {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/v1/exec/default/app/uid-1/main", nil)
+			if header != "" {
+				request.Header.Set("Authorization", header)
+			}
+			response := httptest.NewRecorder()
+			server.streamHandler().ServeHTTP(response, request)
+			if response.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
+			}
+		})
 	}
+}
+
+type testAuthenticator struct {
+	token string
+}
+
+func (a testAuthenticator) Authenticate(request *http.Request) error {
+	if request.Header.Get("Authorization") != a.token {
+		return errUnauthenticated
+	}
+	return nil
 }
 
 func TestManagementHandler(t *testing.T) {

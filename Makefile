@@ -99,6 +99,8 @@ e2e-build: build
 
 E2E_TIMEOUT ?= 10m
 E2E_KIND_CREATE_TIMEOUT ?= 5m
+E2E_CLUSTER_NAME ?=
+E2E_NODE_IMAGE ?= localhost/kube-ssh:e2e
 E2E_COUNT ?= 1
 E2E_TEST_ARGS ?=
 ifneq ($(FOCUS),)
@@ -110,7 +112,22 @@ endif
 
 .PHONY: test-e2e
 test-e2e: e2e-build
+	E2E_TIMEOUT=$(E2E_TIMEOUT) \
+	E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) \
+	E2E_CLUSTER_NAME=$(E2E_CLUSTER_NAME) \
+	E2E_COUNT=$(E2E_COUNT) \
+	./hack/test-e2e-rootful.sh $(E2E_TEST_ARGS) $(TEST_ARGS)
+
+.PHONY: test-e2e-existing
+test-e2e-existing: e2e-build
 	KUBE_SSH_E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) go test -tags=e2e ./e2e -count=$(E2E_COUNT) -v -timeout=$(E2E_TIMEOUT) $(E2E_TEST_ARGS) $(TEST_ARGS)
+
+.PHONY: test-e2e-node
+test-e2e-node: e2e-build
+	KUBE_SSH_E2E_NODE_IMAGE=$(E2E_NODE_IMAGE) \
+	E2E_TIMEOUT=$(E2E_TIMEOUT) \
+	E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) \
+	./hack/test-e2e-rootful.sh -run 'TestNodeDataPlane'
 
 .PHONY: e2e
 e2e: test-e2e

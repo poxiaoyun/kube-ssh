@@ -29,21 +29,21 @@ import (
 
 // Options configures the node-local CRI data plane.
 type Options struct {
-	ListenAddress      string
-	ManagementAddress  string
-	RuntimeEndpoints   []string
-	HelperPath         string
-	HelperRemoteDir    string
-	TLSCAFile          string
-	TLSCertFile        string
-	TLSKeyFile         string
-	ExpectedClientName string
-	ShutdownTimeout    time.Duration
-	RuntimeTimeout     time.Duration
+	ListenAddress     string          `json:"listenAddress,omitempty"`
+	ManagementAddress string          `json:"managementAddress,omitempty"`
+	RuntimeEndpoints  []string        `json:"runtimeEndpoints,omitempty"`
+	HelperPath        string          `json:"helperPath,omitempty"`
+	HelperRemoteDir   string          `json:"helperRemoteDir,omitempty"`
+	TLSCertFile       string          `json:"tlsCertFile,omitempty"`
+	TLSKeyFile        string          `json:"tlsKeyFile,omitempty"`
+	Auth              cri.AuthOptions `json:"auth,omitempty"`
+	ShutdownTimeout   time.Duration   `json:"shutdownTimeout,omitempty"`
+	RuntimeTimeout    time.Duration   `json:"runtimeTimeout,omitempty"`
 }
 
 type server struct {
 	options         Options
+	auth            peerAuthenticator
 	runtime         runtimeClient
 	helper          *helperManager
 	metrics         *metrics.PrometheusRecorder
@@ -68,6 +68,10 @@ func Run(ctx context.Context, options Options) error {
 	if err := validateOptions(options); err != nil {
 		return err
 	}
+	auth, err := newPeerAuthenticator(options.Auth)
+	if err != nil {
+		return err
+	}
 	tlsConfig, tlsRuntime, err := loadServerTLS(options)
 	if err != nil {
 		return err
@@ -78,22 +82,19 @@ func Run(ctx context.Context, options Options) error {
 	}
 	defer conn.Close()
 
-	server := newServer(ctx, options, runtime, endpoint)
+	server := newServer(ctx, options, runtime, endpoint, auth)
 	return server.serve(ctx, tlsConfig, tlsRuntime)
 }
 
 func defaultOptions(options Options) Options {
 	if options.ListenAddress == "" {
-		options.ListenAddress = ":" + strconv.Itoa(cri.DefaultStreamPort)
+		options.ListenAddress = ":" + strconv.Itoa(cri.DefaultNodeStreamPort)
 	}
 	if options.ManagementAddress == "" {
-		options.ManagementAddress = ":" + strconv.Itoa(cri.DefaultMetricsPort)
+		options.ManagementAddress = ":" + strconv.Itoa(cri.DefaultNodeMetricsPort)
 	}
 	if len(options.RuntimeEndpoints) == 0 {
 		options.RuntimeEndpoints = append([]string(nil), defaultRuntimeEndpoints...)
-	}
-	if options.ExpectedClientName == "" {
-		options.ExpectedClientName = cri.DefaultClientName
 	}
 	if options.ShutdownTimeout <= 0 {
 		options.ShutdownTimeout = 30 * time.Second
@@ -101,10 +102,14 @@ func defaultOptions(options Options) Options {
 	if options.RuntimeTimeout <= 0 {
 		options.RuntimeTimeout = 10 * time.Second
 	}
+	options.Auth = options.Auth.WithDefaults()
 	return options
 }
 
 func validateOptions(options Options) error {
+	if err := options.Auth.ValidateNode(); err != nil {
+		return err
+	}
 	for _, endpoint := range options.RuntimeEndpoints {
 		if !strings.HasPrefix(endpoint, "unix://") {
 			return fmt.Errorf("CRI runtime endpoint %q must use unix://", endpoint)
@@ -119,7 +124,7 @@ func validateOptions(options Options) error {
 	return nil
 }
 
-func newServer(ctx context.Context, options Options, runtime runtimeClient, runtimeEndpoint string) *server {
+func newServer(ctx context.Context, options Options, runtime runtimeClient, runtimeEndpoint string, auth peerAuthenticator) *server {
 	info := version.Get()
 	recorder := metrics.NewPrometheusRecorder(nil, metrics.PrometheusOptions{
 		Namespace: "kube_ssh_node",
@@ -127,6 +132,7 @@ func newServer(ctx context.Context, options Options, runtime runtimeClient, runt
 	})
 	return &server{
 		options:         options,
+		auth:            auth,
 		runtime:         runtime,
 		helper:          newHelperManager(ctx, runtime, options.HelperPath, options.HelperRemoteDir),
 		metrics:         recorder,
@@ -222,8 +228,8 @@ func (s *server) streamHandler() http.Handler {
 	mux.HandleFunc("POST /"+cri.APIVersion+"/helper/{namespace}/{pod}/{uid}/{container}/{capability}", s.observe("helper", s.handleHelper))
 	mux.HandleFunc("POST /"+cri.APIVersion+"/portforward/{namespace}/{pod}/{uid}", s.observe("portforward", s.handlePortForward))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !authorizedPeer(r, s.options.ExpectedClientName) {
-			http.Error(w, "unauthorized gateway certificate", http.StatusForbidden)
+		if err := s.auth.Authenticate(r); err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -457,25 +463,13 @@ func queryBool(values url.Values, key string) bool {
 	return value
 }
 
-func authorizedPeer(r *http.Request, expected string) bool {
-	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
-		return false
-	}
-	return r.TLS.PeerCertificates[0].Subject.CommonName == expected
-}
-
 type dynamicTLSRuntime struct {
-	clientCA    *dynamiccertificates.DynamicFileCAContent
 	servingCert *dynamiccertificates.DynamicCertKeyPairContent
 	controller  *dynamiccertificates.DynamicServingCertificateController
 }
 
 func (r *dynamicTLSRuntime) Run(ctx context.Context) {
 	group, groupCtx := errgroup.WithContext(ctx)
-	group.Go(func() error {
-		r.clientCA.Run(groupCtx, 1)
-		return nil
-	})
 	group.Go(func() error {
 		r.servingCert.Run(groupCtx, 1)
 		return nil
@@ -488,24 +482,19 @@ func (r *dynamicTLSRuntime) Run(ctx context.Context) {
 }
 
 func loadServerTLS(options Options) (*tls.Config, *dynamicTLSRuntime, error) {
-	if options.TLSCAFile == "" || options.TLSCertFile == "" || options.TLSKeyFile == "" {
-		return nil, nil, fmt.Errorf("node TLS CA, certificate, and key files are required")
-	}
-	clientCA, err := dynamiccertificates.NewDynamicCAContentFromFile("kube-ssh-node-client-ca", options.TLSCAFile)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load node client CA: %w", err)
+	if options.TLSCertFile == "" || options.TLSKeyFile == "" {
+		return nil, nil, fmt.Errorf("node TLS certificate and key files are required")
 	}
 	servingCert, err := dynamiccertificates.NewDynamicServingContentFromFiles("kube-ssh-node-serving-cert", options.TLSCertFile, options.TLSKeyFile)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load node server certificate: %w", err)
 	}
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert}
-	controller := dynamiccertificates.NewDynamicServingCertificateController(tlsConfig, clientCA, servingCert, nil, nil)
-	clientCA.AddListener(controller)
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
+	controller := dynamiccertificates.NewDynamicServingCertificateController(tlsConfig, nil, servingCert, nil, nil)
 	servingCert.AddListener(controller)
 	if err := controller.RunOnce(); err != nil {
 		return nil, nil, fmt.Errorf("initialize node TLS configuration: %w", err)
 	}
 	tlsConfig.GetConfigForClient = controller.GetConfigForClient
-	return tlsConfig, &dynamicTLSRuntime{clientCA: clientCA, servingCert: servingCert, controller: controller}, nil
+	return tlsConfig, &dynamicTLSRuntime{servingCert: servingCert, controller: controller}, nil
 }

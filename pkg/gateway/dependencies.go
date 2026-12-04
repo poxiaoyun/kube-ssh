@@ -313,10 +313,9 @@ func buildPodBackend(opts *Options, kubeClient kubernetes.Interface, restConfig 
 	var transport backend.Transport
 	switch opts.PodSSH.Transport {
 	case PodSSHTransportCRI:
-		criTransport, err := cri.New(kubeClient, cri.Options{
-			Port: opts.PodSSH.CRI.Port, ServerName: opts.PodSSH.CRI.ServerName,
-			CAFile: opts.PodSSH.CRI.CAFile, CertFile: opts.PodSSH.CRI.CertFile,
-			KeyFile: opts.PodSSH.CRI.KeyFile,
+		criTransport, err := cri.New(kubeClient, cri.NodeOptions{
+			Port: opts.PodSSH.Node.Port, ServerName: opts.PodSSH.Node.ServerName,
+			CAFile: opts.PodSSH.Node.CAFile, Auth: opts.PodSSH.Node.Auth,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("build CRI transport: %w", err)

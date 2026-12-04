@@ -66,7 +66,7 @@ Chart 会自动生成 Ed25519 主机密钥并保存到 Secret，Pod 重启和升
 ## Pod SSH Node 数据面
 
 设置 `kubeSsh.managed.transport=cri` 后，Chart 会在每个 Linux 节点部署
-`kube-ssh-node`。SSH 大流量从网关通过 mTLS 直连目标节点的 `10443`
+`kube-ssh-node`。SSH 大流量从网关通过 TLS 直连目标节点的 `10443`
 端口，再由 Node 组件使用 CRI v1 streaming 连接容器；apiserver 仅承载 Pod
 查询/监听、Access 策略、Secret 监听和 SubjectAccessReview。Node 组件不可用时
 会直接失败，不会回退到 `pods/exec` 或 `pods/portforward`。
@@ -78,12 +78,20 @@ CRI v1 endpoint。可以通过 `kubeSsh.node.runtimeEndpoints` 指定有序的
 流端口。
 
 `kubeSsh.node.tls.existingSecret` 为空时，Chart 会生成并保留一套发布级
-mTLS Secret。使用已有 PKI 时，将 `existingSecret` 设置为已有 Secret 的名称；
-该标准 TLS Secret 必须包含 `ca.crt`、`tls.crt`、`tls.key`，Node 服务端与
-Gateway 客户端共用这套证书；证书 SAN 必须覆盖配置的 Node server name，
-common name 必须与 `kubeSsh.node.expectedClientName` 一致。Node 进程会动态
-加载挂载文件中的服务端证书和客户端 CA，轮换后新连接无需重启 DaemonSet
-即可使用新凭据。
+Node 服务端证书。使用已有 PKI 时，将 `existingSecret` 设置为已有 Secret 的名称；
+该标准 TLS Secret 必须包含 `ca.crt`、`tls.crt`、`tls.key`，证书 SAN 必须覆盖
+配置的 Node server name。`kubeSsh.node.tls.mountPath` 指定这些文件的挂载目录；
+Gateway 只挂载 `ca.crt`，并从 `<mountPath>/ca.crt` 读取。Node 进程会动态加载挂载文件中的
+服务端证书，轮换后新连接无需重启 DaemonSet 即可使用新凭据。
+
+Chart 默认使用 `kubernetes` 认证模式：为网关签发 audience 为
+`kube-ssh-node` 的 projected token，并授予 Node 读取集群 JWKS 的权限。
+设置 `kubeSsh.node.auth.mode=signed` 和
+`kubeSsh.node.auth.signed.existingSecret` 可切换到 Ed25519 请求签名；
+Secret 中的 `private.pem` 挂给 Gateway，`public.pem` 挂给 Node。
+额外的 Gateway 参数通过 `kubeSsh.extraArgs` 配置，Node 参数通过
+`kubeSsh.node.extraArgs` 配置。Policy 默认值来自二进制；需要覆盖时把
+`--policy-*` 参数写进 `kubeSsh.extraArgs`。
 
 ## SSH Proxy
 

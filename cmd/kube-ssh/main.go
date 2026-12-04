@@ -10,10 +10,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/anmitsu/go-shlex"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
+	"xiaoshiai.cn/kube-ssh/pkg/flagenv"
 	"xiaoshiai.cn/kube-ssh/pkg/gateway"
 	"xiaoshiai.cn/kube-ssh/pkg/version"
 )
@@ -39,7 +39,7 @@ func newRootCmd() *cobra.Command {
 		Version: version.Get().
 			String(),
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			return loadEnv(cmd.Flags())
+			return flagenv.Load(cmd.Flags())
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			entries, err := parseAuthorizedKeys(authorizedKeys)
@@ -71,11 +71,18 @@ func newRootCmd() *cobra.Command {
 	f.StringVar(&opts.HostKeyFile, "host-key-file", opts.HostKeyFile, "path to SSH host private key PEM file")
 	f.DurationVar(&opts.SSHProxy.ConnectTimeout, "external-ssh-connect-timeout", opts.SSHProxy.ConnectTimeout, "timeout for dialing and authenticating an upstream SSH server")
 	f.StringVar(&opts.PodSSH.Transport, "managed-transport", opts.PodSSH.Transport, "Pod SSH transport: apiserver or cri")
-	f.IntVar(&opts.PodSSH.CRI.Port, "cri-port", opts.PodSSH.CRI.Port, "CRI node data-plane HTTPS streaming port")
-	f.StringVar(&opts.PodSSH.CRI.ServerName, "cri-server-name", opts.PodSSH.CRI.ServerName, "CRI node data-plane TLS server name")
-	f.StringVar(&opts.PodSSH.CRI.CAFile, "cri-ca-file", opts.PodSSH.CRI.CAFile, "CRI node data-plane CA bundle")
-	f.StringVar(&opts.PodSSH.CRI.CertFile, "cri-cert-file", opts.PodSSH.CRI.CertFile, "gateway client certificate for CRI node data planes")
-	f.StringVar(&opts.PodSSH.CRI.KeyFile, "cri-key-file", opts.PodSSH.CRI.KeyFile, "gateway client key for CRI node data planes")
+	f.IntVar(&opts.PodSSH.Node.Port, "node-port", opts.PodSSH.Node.Port, "node data-plane HTTPS streaming port")
+	f.StringVar(&opts.PodSSH.Node.ServerName, "node-server-name", opts.PodSSH.Node.ServerName, "node data-plane TLS server name")
+	f.StringVar(&opts.PodSSH.Node.CAFile, "node-ca-file", opts.PodSSH.Node.CAFile, "node data-plane CA bundle")
+	f.StringVar(&opts.PodSSH.Node.Auth.Mode, "node-auth-mode", opts.PodSSH.Node.Auth.Mode, "node data-plane authentication mode: oidc, kubernetes, or signed")
+	f.StringVar(&opts.PodSSH.Node.Auth.OIDC.Issuer, "node-auth-oidc-issuer", opts.PodSSH.Node.Auth.OIDC.Issuer, "expected OIDC issuer")
+	f.StringVar(&opts.PodSSH.Node.Auth.OIDC.Audience, "node-auth-oidc-audience", opts.PodSSH.Node.Auth.OIDC.Audience, "required OIDC audience")
+	f.StringVar(&opts.PodSSH.Node.Auth.OIDC.Subject, "node-auth-oidc-subject", opts.PodSSH.Node.Auth.OIDC.Subject, "required OIDC subject")
+	f.StringVar(&opts.PodSSH.Node.Auth.OIDC.JWKSURL, "node-auth-oidc-jwks-url", opts.PodSSH.Node.Auth.OIDC.JWKSURL, "OIDC JWKS URL; empty uses issuer discovery")
+	f.StringVar(&opts.PodSSH.Node.Auth.OIDC.CAFile, "node-auth-oidc-ca-file", opts.PodSSH.Node.Auth.OIDC.CAFile, "CA bundle for OIDC discovery and JWKS")
+	f.StringVar(&opts.PodSSH.Node.Auth.OIDC.TokenFile, "node-auth-oidc-token-file", opts.PodSSH.Node.Auth.OIDC.TokenFile, "projected ServiceAccount token presented to nodes")
+	f.StringVar(&opts.PodSSH.Node.Auth.Signed.KeyID, "node-auth-signed-key-id", opts.PodSSH.Node.Auth.Signed.KeyID, "Ed25519 key identifier")
+	f.StringVar(&opts.PodSSH.Node.Auth.Signed.PrivateKeyFile, "node-auth-signed-private-key-file", opts.PodSSH.Node.Auth.Signed.PrivateKeyFile, "PKCS#8 Ed25519 private key for request signing")
 	f.StringVar(&opts.Policy.Defaults.ContainerMode, "policy-default-container-mode", opts.Policy.Defaults.ContainerMode, "default container policy: KubernetesDefault, All, or None")
 	f.StringArrayVar(&opts.Policy.Defaults.Capabilities, "policy-default-capability", opts.Policy.Defaults.Capabilities, "default SSH capability; repeatable, * allows all")
 	f.StringArrayVar(&opts.Policy.Defaults.EnvAllowlist, "policy-default-env", opts.Policy.Defaults.EnvAllowlist, "default client environment pattern; repeatable")
@@ -154,36 +161,6 @@ func printableFlagValue(flag *pflag.Flag) string {
 		return "<redacted>"
 	}
 	return flag.Value.String()
-}
-
-func loadEnv(flags *pflag.FlagSet) error {
-	var loadErr error
-	flags.VisitAll(func(flag *pflag.Flag) {
-		if loadErr != nil || flag.Changed {
-			return
-		}
-		name := strings.ToUpper(strings.ReplaceAll(flag.Name, "-", "_"))
-		value, ok := os.LookupEnv(name)
-		if !ok {
-			return
-		}
-		if err := setEnvFlagValue(flag, value); err != nil {
-			loadErr = fmt.Errorf("parse environment variable %s: %w", name, err)
-		}
-	})
-	return loadErr
-}
-
-func setEnvFlagValue(flag *pflag.Flag, value string) error {
-	slice, ok := flag.Value.(pflag.SliceValue)
-	if !ok {
-		return flag.Value.Set(value)
-	}
-	values, err := shlex.Split(value, true)
-	if err != nil {
-		return err
-	}
-	return slice.Replace(values)
 }
 
 func parseAuthorizedKeys(values []string) ([]authn.AuthorizedKeyEntry, error) {

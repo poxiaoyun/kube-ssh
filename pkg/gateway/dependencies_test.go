@@ -84,6 +84,8 @@ func TestAdvertisedAccessEndpoints(t *testing.T) {
 
 func TestBuildAuthorizerStaticPolicyOverridesAllowAll(t *testing.T) {
 	opts := NewDefaultOptions()
+	opts.Authorization.KubernetesSAR = false
+	opts.Authorization.AllowAll = true
 	opts.Policy.Limits.Capabilities = []string{"exec"}
 
 	authorizer, err := buildAuthorizer(opts, nil, nil)
@@ -101,6 +103,8 @@ func TestBuildAuthorizerStaticPolicyOverridesAllowAll(t *testing.T) {
 
 func TestBuildAuthorizerStaticPolicyAllowsConfiguredCapabilitiesWithoutSAR(t *testing.T) {
 	opts := NewDefaultOptions()
+	opts.Authorization.KubernetesSAR = false
+	opts.Authorization.AllowAll = true
 	opts.Policy.Limits.Capabilities = []string{"exec"}
 
 	authorizer, err := buildAuthorizer(opts, nil, nil)

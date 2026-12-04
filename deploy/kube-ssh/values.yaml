@@ -67,34 +67,39 @@ kubeSsh:
     # apiserver uses pods/exec and pods/portforward.
     # cri sends data through the node-local CRI data plane.
     transport: apiserver
-    cri:
-      port: 10443
+    node:
       serverName: ""
 
   node:
     # Checked in order. Leave empty to probe common containerd, CRI-O, K3s,
     # K0s, and cri-dockerd sockets below the mounted host /run directory.
     runtimeEndpoints: []
-    extraArgs: []
-    managementPort: 18080
-    expectedClientName: kube-ssh-gateway
+    serviceAccount:
+      create: true
+      name: ""
+    auth:
+      # kubernetes validates the gateway's projected ServiceAccount token.
+      # signed verifies Ed25519 request signatures.
+      mode: kubernetes
+      signed:
+        # Secret containing private.pem for the gateway and public.pem for nodes.
+        existingSecret: ""
     tls:
       # Leave empty to let Helm generate and preserve a release-scoped CA and
-      # certificate. An existing Secret must contain ca.crt, tls.crt, tls.key.
+      # node serving certificate. An existing Secret must contain ca.crt,
+      # tls.crt, and tls.key; its SAN must cover the Node server name.
       existingSecret: ""
-    podAnnotations: {}
-    podLabels: {}
-    resources:
-      limits: {}
-      requests: {}
+      # Directory where ca.crt, tls.crt, and tls.key are mounted.
+      mountPath: /etc/kube-ssh/node-tls
+    # Additional kube-ssh-node flags, for example ["--runtime-timeout=30s"].
+    extraArgs: []
     nodeSelector:
       kubernetes.io/os: linux
     tolerations:
       - operator: Exists
     affinity: {}
 
-  # Advanced gateway options use CLI flags; omitted flags keep program defaults.
-  # Example: ["--authentication-method=publickey", "--policy-default-idle-timeout=15m"]
+  # Additional kube-ssh flags, for example ["--external-ssh-connect-timeout=60s"].
   extraArgs: []
   extraEnvVars: []
   extraEnvVarsCM: ""

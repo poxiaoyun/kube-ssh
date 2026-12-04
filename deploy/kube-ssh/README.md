@@ -84,13 +84,24 @@ order. Set `kubeSsh.node.runtimeEndpoints` to an ordered list of
 `unix:///...` endpoints to override discovery.
 
 When `kubeSsh.node.tls.existingSecret` is empty, the Chart generates and
-preserves a Secret for mutual TLS. Set `existingSecret` to an operator-managed
-standard TLS Secret containing `ca.crt`, `tls.crt`, and `tls.key`. The node
-server and gateway client use the same certificate. Its SAN must cover the
-configured Node server name and its common name must match
-`kubeSsh.node.expectedClientName`. The node process
-dynamically reloads its certificate and client CA from the mounted files;
-rotated credentials are used for new connections without a DaemonSet restart.
+preserves a node serving certificate. Set `existingSecret` to an
+operator-managed standard TLS Secret containing `ca.crt`, `tls.crt`, and
+`tls.key`; the certificate SAN must cover the configured Node server name.
+`kubeSsh.node.tls.mountPath` sets the directory for these files; the gateway
+mounts only `ca.crt` and reads it from `<mountPath>/ca.crt`. The node process
+dynamically reloads its serving certificate from the mounted files; rotated
+credentials are used for
+new connections without a DaemonSet restart.
+
+The chart defaults to the `kubernetes` authentication mode. It issues the
+gateway a projected ServiceAccount token with the `kube-ssh-node` audience and
+grants the node read access to the in-cluster JWKS endpoint. Set
+`kubeSsh.node.auth.mode=signed` and
+`kubeSsh.node.auth.signed.existingSecret` for Ed25519 request signing; the
+Secret contains `private.pem` for the gateway and `public.pem` for nodes. Use
+`kubeSsh.extraArgs` for additional gateway flags and `kubeSsh.node.extraArgs`
+for additional node flags. Policy defaults come from the binary; override them
+with `--policy-*` flags in `kubeSsh.extraArgs`.
 
 ## SSH Proxy
 

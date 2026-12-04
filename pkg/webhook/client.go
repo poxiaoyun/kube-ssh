@@ -20,20 +20,20 @@ const DefaultTimeout = 2 * time.Second
 // Options configures a JSON webhook using client-go HTTP authentication and TLS
 // settings, without requiring a kubeconfig file.
 type Options struct {
-	Server string
+	Server string `json:"server,omitempty"`
 
-	ProxyURL string
+	ProxyURL string `json:"proxyURL,omitempty"`
 
-	Token    string
-	Username string
-	Password string
+	Token    string `json:"token,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
 
-	CertFile string
-	KeyFile  string
-	CAFile   string
+	CertFile string `json:"certFile,omitempty"`
+	KeyFile  string `json:"keyFile,omitempty"`
+	CAFile   string `json:"caFile,omitempty"`
 
-	InsecureSkipTLSVerify bool
-	Timeout               time.Duration
+	InsecureSkipTLSVerify bool          `json:"insecureSkipTLSVerify,omitempty"`
+	Timeout               time.Duration `json:"timeout,omitempty"`
 }
 
 // Enabled reports whether a webhook server is configured.

@@ -36,8 +36,8 @@ type AccessStatusController struct {
 
 // AccessStatusControllerOptions configures status policy and projections.
 type AccessStatusControllerOptions struct {
-	Policy    ContainerPolicy
-	Endpoints []sshv1.AccessStatusEndpoint
+	Policy    ContainerPolicy              `json:"policy,omitempty"`
+	Endpoints []sshv1.AccessStatusEndpoint `json:"endpoints,omitempty"`
 }
 
 // NewAccessStatusController creates an Access status projection controller.

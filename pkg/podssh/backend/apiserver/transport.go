@@ -12,9 +12,9 @@ import (
 
 // Options configures API Server streaming and helper preparation.
 type Options struct {
-	HelperPath      string
-	HelperRemoteDir string
-	Metrics         metrics.HelperRecorder
+	HelperPath      string                 `json:"helperPath,omitempty"`
+	HelperRemoteDir string                 `json:"helperRemoteDir,omitempty"`
+	Metrics         metrics.HelperRecorder `json:"metrics,omitempty"`
 }
 
 // Transport executes Pod backend primitives through the Kubernetes API Server.

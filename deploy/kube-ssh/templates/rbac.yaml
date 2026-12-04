@@ -96,3 +96,47 @@ subjects:
     name: {{ include "kube-ssh.serviceAccountName" . }}
     namespace: {{ .Release.Namespace | quote }}
 {{- end }}
+
+{{- if and (include "kube-ssh.nodeEnabled" .) .Values.kubeSsh.node.serviceAccount.create }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "kube-ssh.nodeServiceAccountName" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "kube-ssh.labels" . | nindent 4 }}
+    app.kubernetes.io/component: node
+{{- end }}
+{{- if and (include "kube-ssh.nodeEnabled" .) .Values.kubeSsh.rbac.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kube-ssh.fullname" . }}-node-auth
+  labels:
+    {{- include "kube-ssh.labels" . | nindent 4 }}
+    app.kubernetes.io/component: node
+rules:
+  - nonResourceURLs:
+      - /.well-known/openid-configuration
+      - /openid/v1/jwks
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kube-ssh.fullname" . }}-node-auth
+  labels:
+    {{- include "kube-ssh.labels" . | nindent 4 }}
+    app.kubernetes.io/component: node
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kube-ssh.fullname" . }}-node-auth
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kube-ssh.nodeServiceAccountName" . }}
+    namespace: {{ .Release.Namespace | quote }}
+{{- end }}

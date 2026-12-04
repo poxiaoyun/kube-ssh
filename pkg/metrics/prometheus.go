@@ -9,11 +9,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
+// PrometheusOptions configures the Prometheus recorder.
 type PrometheusOptions struct {
-	Namespace string
-	BuildInfo BuildInfo
+	Namespace string    `json:"namespace,omitempty"`
+	BuildInfo BuildInfo `json:"buildInfo,omitempty"`
 }
 
+// BuildInfo describes the running build.
 type BuildInfo struct {
 	Version   string
 	Commit    string

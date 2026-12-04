@@ -15,7 +15,19 @@
 {{- end -}}
 
 {{- define "kube-ssh.nodeServerName" -}}
-{{- default (printf "%s-node.%s.svc" (include "kube-ssh.fullname" .) .Release.Namespace) .Values.kubeSsh.managed.cri.serverName -}}
+{{- default (printf "%s-node.%s.svc" (include "kube-ssh.fullname" .) .Release.Namespace) .Values.kubeSsh.managed.node.serverName -}}
+{{- end -}}
+
+{{- define "kube-ssh.nodeServiceAccountName" -}}
+{{- if .Values.kubeSsh.node.serviceAccount.create -}}
+{{- default (printf "%s-node" (include "kube-ssh.fullname" .)) .Values.kubeSsh.node.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.kubeSsh.node.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "kube-ssh.nodeAuthSubject" -}}
+{{- printf "system:serviceaccount:%s:%s" .Release.Namespace (include "kube-ssh.serviceAccountName" .) -}}
 {{- end -}}
 
 {{- define "kube-ssh.fullname" -}}

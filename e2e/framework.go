@@ -153,6 +153,11 @@ func (f *Framework) Kubectl(args ...string) Result {
 	return runE2ECommand(30*time.Second, "kubectl", args, nil, map[string]string{"KUBECONFIG": f.Kubeconfig})
 }
 
+// Helm runs helm against the test cluster.
+func (f *Framework) Helm(args ...string) Result {
+	return runE2ECommand(2*time.Minute, "helm", args, nil, map[string]string{"KUBECONFIG": f.Kubeconfig})
+}
+
 // EnsureDefaultFixture prepares the shared namespace, shell pod, and service.
 // It is intentionally idempotent so a test can call it after creating extra
 // resources without depending on suite initialization order.

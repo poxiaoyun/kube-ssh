@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,19 +29,22 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
-// Options configures the node endpoint and gateway-to-node mutual TLS.
-type Options struct {
-	Port       int
-	ServerName string
-	CAFile     string
-	CertFile   string
-	KeyFile    string
+// DefaultNodeCAFile verifies the node serving certificate in the chart layout.
+const DefaultNodeCAFile = "/etc/kube-ssh/node-tls/ca.crt"
+
+// NodeOptions configures the node endpoint and gateway authentication.
+type NodeOptions struct {
+	Port       int         `json:"port,omitempty"`
+	ServerName string      `json:"serverName,omitempty"`
+	CAFile     string      `json:"caFile,omitempty"`
+	Auth       AuthOptions `json:"auth,omitempty"`
 }
 
 // Transport executes Pod backend primitives through the node-local CRI data plane.
 type Transport struct {
 	client  kubernetes.Interface
-	options Options
+	options NodeOptions
+	signer  *requestSigner
 }
 
 type podLocation struct {
@@ -53,17 +57,37 @@ type podLocation struct {
 }
 
 // New creates a gateway-to-node CRI transport.
-func New(client kubernetes.Interface, options Options) (*Transport, error) {
+func New(client kubernetes.Interface, options NodeOptions) (*Transport, error) {
 	if options.Port == 0 {
-		options.Port = DefaultStreamPort
+		options.Port = DefaultNodeStreamPort
 	}
 	if options.Port < 1 || options.Port > 65535 {
 		return nil, fmt.Errorf("node port %d is invalid", options.Port)
 	}
-	if options.ServerName == "" || options.CAFile == "" || options.CertFile == "" || options.KeyFile == "" {
-		return nil, fmt.Errorf("node server name, CA, client certificate, and client key are required")
+	if options.ServerName == "" {
+		return nil, fmt.Errorf("node server name is required")
 	}
-	return &Transport{client: client, options: options}, nil
+	if options.CAFile == "" {
+		options.CAFile = DefaultNodeCAFile
+	}
+	options.Auth = options.Auth.WithDefaults()
+	if err := options.Auth.ValidateGateway(); err != nil {
+		return nil, err
+	}
+	transport := &Transport{client: client, options: options}
+	switch options.Auth.Mode {
+	case AuthModeOIDC, AuthModeKubernetes:
+		if _, err := os.Stat(options.Auth.OIDC.TokenFile); err != nil {
+			return nil, fmt.Errorf("read node auth token file: %w", err)
+		}
+	case AuthModeSigned:
+		signer, err := newRequestSigner(options.Auth.Signed)
+		if err != nil {
+			return nil, err
+		}
+		transport.signer = signer
+	}
+	return transport, nil
 }
 
 func (t *Transport) locate(ctx context.Context, target *target.Target) (podLocation, error) {
@@ -231,12 +255,19 @@ func (t *Transport) endpoint(location podLocation, operation string, suffix ...s
 }
 
 func (t *Transport) restConfig(endpoint *url.URL) *rest.Config {
-	return &rest.Config{
+	config := &rest.Config{
 		Host: endpoint.Scheme + "://" + endpoint.Host,
 		TLSClientConfig: rest.TLSClientConfig{
-			CAFile: t.options.CAFile, CertFile: t.options.CertFile, KeyFile: t.options.KeyFile, ServerName: t.options.ServerName,
+			CAFile: t.options.CAFile, ServerName: t.options.ServerName,
 		},
 	}
+	switch t.options.Auth.Mode {
+	case AuthModeOIDC, AuthModeKubernetes:
+		config.BearerTokenFile = t.options.Auth.OIDC.TokenFile
+	case AuthModeSigned:
+		config.WrapTransport = t.signer.wrapTransport
+	}
+	return config
 }
 
 type terminalSizeQueue struct {

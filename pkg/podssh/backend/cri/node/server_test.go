@@ -15,40 +15,34 @@ import (
 	"time"
 )
 
-func TestLoadServerTLSReloadsServingCertificateAndClientCA(t *testing.T) {
+func TestLoadServerTLSReloadsServingCertificate(t *testing.T) {
 	dir := t.TempDir()
-	caFile := filepath.Join(dir, "ca.crt")
 	certFile := filepath.Join(dir, "tls.crt")
 	keyFile := filepath.Join(dir, "tls.key")
-	writeTLSFiles(t, caFile, certFile, keyFile, 1)
+	writeTLSFiles(t, certFile, keyFile, 1)
 
-	tlsConfig, runtime, err := loadServerTLS(Options{
-		TLSCAFile:   caFile,
-		TLSCertFile: certFile,
-		TLSKeyFile:  keyFile,
-	})
+	tlsConfig, runtime, err := loadServerTLS(Options{TLSCertFile: certFile, TLSKeyFile: keyFile})
 	if err != nil {
 		t.Fatalf("loadServerTLS() error = %v", err)
 	}
 	before := currentTLSConfig(t, tlsConfig)
 	beforeCertificate := before.Certificates[0].Certificate[0]
-	beforeCAs := before.ClientCAs
 
 	go runtime.Run(t.Context())
-	writeTLSFiles(t, caFile, certFile, keyFile, 2)
+	writeTLSFiles(t, certFile, keyFile, 2)
 
-	after := waitForTLSReload(t, tlsConfig, beforeCertificate, beforeCAs)
+	after := waitForTLSReload(t, tlsConfig, beforeCertificate)
 	if bytes.Equal(after.Certificates[0].Certificate[0], beforeCertificate) {
 		t.Fatal("serving certificate was not reloaded")
 	}
-	if after.ClientCAs.Equal(beforeCAs) {
-		t.Fatal("client CA was not reloaded")
-	}
 }
 
-func TestLoadServerTLSRequiresAllFiles(t *testing.T) {
+func TestLoadServerTLSRequiresCertificateAndKey(t *testing.T) {
 	if _, _, err := loadServerTLS(Options{}); err == nil {
 		t.Fatal("loadServerTLS() error = nil")
+	}
+	if _, _, err := loadServerTLS(Options{TLSCertFile: "tls.crt"}); err == nil {
+		t.Fatal("loadServerTLS() accepted a missing key")
 	}
 }
 
@@ -61,22 +55,18 @@ func currentTLSConfig(t *testing.T, config *tls.Config) *tls.Config {
 	if len(current.Certificates) != 1 {
 		t.Fatalf("TLS certificates = %d, want 1", len(current.Certificates))
 	}
-	if current.ClientCAs == nil {
-		t.Fatal("TLS client CA pool is nil")
+	if current.ClientAuth != tls.NoClientCert {
+		t.Fatalf("ClientAuth = %v, want NoClientCert", current.ClientAuth)
 	}
 	return current
 }
 
-func waitForTLSReload(t *testing.T, config *tls.Config, oldCertificate []byte, oldCAs *x509.CertPool) *tls.Config {
+func waitForTLSReload(t *testing.T, config *tls.Config, oldCertificate []byte) *tls.Config {
 	t.Helper()
-	deadline := time.Now().
-		Add(5 * time.Second)
-	for time.Now().
-		Before(deadline) {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
 		current := currentTLSConfig(t, config)
-		certificateChanged := !bytes.Equal(current.Certificates[0].Certificate[0], oldCertificate)
-		clientCAsChanged := !current.ClientCAs.Equal(oldCAs)
-		if certificateChanged && clientCAsChanged {
+		if !bytes.Equal(current.Certificates[0].Certificate[0], oldCertificate) {
 			return current
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -85,53 +75,34 @@ func waitForTLSReload(t *testing.T, config *tls.Config, oldCertificate []byte, o
 	return nil
 }
 
-func writeTLSFiles(t *testing.T, caFile, certFile, keyFile string, generation int64) {
+func writeTLSFiles(t *testing.T, certFile, keyFile string, generation int64) {
 	t.Helper()
 	now := time.Now()
-	caPublicKey, caPrivateKey, err := ed25519.GenerateKey(rand.Reader)
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	caTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(generation),
-		Subject: pkix.Name{CommonName: "test-ca-" + big.NewInt(generation).
-			String()},
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(generation),
+		Subject:               pkix.Name{CommonName: "kube-ssh-node"},
+		DNSNames:              []string{"kube-ssh-node"},
 		NotBefore:             now.Add(-time.Minute),
 		NotAfter:              now.Add(time.Hour),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, caPublicKey, caPrivateKey)
+	certificate, err := x509.CreateCertificate(rand.Reader, template, template, publicKey, privateKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	serverPublicKey, serverPrivateKey, err := ed25519.GenerateKey(rand.Reader)
+	encodedKey, err := x509.MarshalPKCS8PrivateKey(privateKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	serverTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(100 + generation),
-		Subject:      pkix.Name{CommonName: "kube-ssh-node"},
-		DNSNames:     []string{"kube-ssh-node"},
-		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     now.Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	serverDER, err := x509.CreateCertificate(rand.Reader, serverTemplate, caTemplate, serverPublicKey, caPrivateKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverKey, err := x509.MarshalPKCS8PrivateKey(serverPrivateKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writePEMFile(t, caFile, "CERTIFICATE", caDER, 0o644)
-	writePEMFile(t, certFile, "CERTIFICATE", serverDER, 0o644)
-	writePEMFile(t, keyFile, "PRIVATE KEY", serverKey, 0o600)
+	writePEMFile(t, certFile, "CERTIFICATE", certificate, 0o644)
+	writePEMFile(t, keyFile, "PRIVATE KEY", encodedKey, 0o600)
 }
 
 func writePEMFile(t *testing.T, name, blockType string, data []byte, mode os.FileMode) {

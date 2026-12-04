@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"xiaoshiai.cn/kube-ssh/pkg/flagenv"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri/node"
 	"xiaoshiai.cn/kube-ssh/pkg/version"
@@ -25,19 +26,22 @@ func main() {
 
 func newCommand() *cobra.Command {
 	options := node.Options{
-		ListenAddress:      fmt.Sprintf(":%d", cri.DefaultStreamPort),
-		ManagementAddress:  fmt.Sprintf(":%d", cri.DefaultMetricsPort),
-		HelperPath:         "/usr/local/bin/kube-ssh-helper",
-		HelperRemoteDir:    "/tmp",
-		ExpectedClientName: cri.DefaultClientName,
-		ShutdownTimeout:    30 * time.Second,
-		RuntimeTimeout:     10 * time.Second,
+		ListenAddress:     fmt.Sprintf(":%d", cri.DefaultNodeStreamPort),
+		ManagementAddress: fmt.Sprintf(":%d", cri.DefaultNodeMetricsPort),
+		HelperPath:        "/usr/local/bin/kube-ssh-helper",
+		HelperRemoteDir:   "/tmp",
+		Auth:              cri.AuthOptions{OIDC: cri.OIDCAuthOptions{Audience: cri.DefaultOIDCAudience}},
+		ShutdownTimeout:   30 * time.Second,
+		RuntimeTimeout:    10 * time.Second,
 	}
 	command := &cobra.Command{
 		Use:   "kube-ssh-node",
 		Short: "Node-local CRI streaming data plane for kube-ssh",
 		Version: version.Get().
 			String(),
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			return flagenv.Load(cmd.Flags())
+		},
 		RunE: func(_ *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -53,10 +57,17 @@ func newCommand() *cobra.Command {
 	f.StringArrayVar(&options.RuntimeEndpoints, "runtime-endpoint", options.RuntimeEndpoints, "candidate CRI v1 runtime endpoint; repeatable, checked in order")
 	f.StringVar(&options.HelperPath, "helper-path", options.HelperPath, "node-local helper binary")
 	f.StringVar(&options.HelperRemoteDir, "helper-remote-dir", options.HelperRemoteDir, "target-container helper directory")
-	f.StringVar(&options.TLSCAFile, "tls-ca-file", options.TLSCAFile, "CA used to verify gateway client certificates")
 	f.StringVar(&options.TLSCertFile, "tls-cert-file", options.TLSCertFile, "node server certificate")
 	f.StringVar(&options.TLSKeyFile, "tls-key-file", options.TLSKeyFile, "node server private key")
-	f.StringVar(&options.ExpectedClientName, "tls-client-name", options.ExpectedClientName, "required gateway client certificate common name")
+	f.StringVar(&options.Auth.Mode, "node-auth-mode", options.Auth.Mode, "gateway authentication mode: oidc, kubernetes, or signed")
+	f.StringVar(&options.Auth.OIDC.Issuer, "node-auth-oidc-issuer", options.Auth.OIDC.Issuer, "expected OIDC issuer")
+	f.StringVar(&options.Auth.OIDC.Audience, "node-auth-oidc-audience", options.Auth.OIDC.Audience, "required OIDC audience")
+	f.StringVar(&options.Auth.OIDC.Subject, "node-auth-oidc-subject", options.Auth.OIDC.Subject, "required OIDC subject")
+	f.StringVar(&options.Auth.OIDC.JWKSURL, "node-auth-oidc-jwks-url", options.Auth.OIDC.JWKSURL, "OIDC JWKS URL; empty uses issuer discovery")
+	f.StringVar(&options.Auth.OIDC.CAFile, "node-auth-oidc-ca-file", options.Auth.OIDC.CAFile, "CA bundle for OIDC discovery and JWKS")
+	f.StringVar(&options.Auth.OIDC.JWKSTokenFile, "node-auth-oidc-jwks-token-file", options.Auth.OIDC.JWKSTokenFile, "bearer token file for JWKS requests")
+	f.StringVar(&options.Auth.Signed.KeyID, "node-auth-signed-key-id", options.Auth.Signed.KeyID, "expected Ed25519 key identifier")
+	f.StringVar(&options.Auth.Signed.PublicKeyFile, "node-auth-signed-public-key-file", options.Auth.Signed.PublicKeyFile, "PKIX Ed25519 public keys allowed to sign gateway requests")
 	f.DurationVar(&options.ShutdownTimeout, "shutdown-timeout", options.ShutdownTimeout, "maximum graceful shutdown duration")
 	f.DurationVar(&options.RuntimeTimeout, "runtime-timeout", options.RuntimeTimeout, "startup CRI health check timeout")
 	return command

@@ -2,17 +2,32 @@
 
 The E2E suite is guarded by the `e2e` build tag and exercises kube-ssh through real OpenSSH clients against a real Kubernetes cluster.
 
-Default usage reuses the cluster from the current kubeconfig:
+By default `make test-e2e` creates a temporary kind cluster through
+rootful podman, exports a temporary kubeconfig, runs the suite, and deletes the
+cluster. It uses `sudo` for the kind lifecycle and never touches rootless
+podman data.
 
 ```sh
 make test-e2e
 ```
 
-To create or reuse a kind cluster named `kube-ssh-e2e` instead:
+To run against the cluster from the current kubeconfig instead:
 
 ```sh
-KUBE_SSH_E2E_USE_KIND=true make test-e2e
+KUBECONFIG=/path/to/kubeconfig make test-e2e-existing
 ```
+
+To test the node data plane, build and load the local image, then exercise both
+node authentication modes:
+
+```sh
+make test-e2e-node
+```
+
+This target creates a rootful kind cluster, builds `localhost/kube-ssh:e2e`
+from `bin/`, loads it into the cluster, installs the Helm chart with
+`kubeSsh.managed.transport=cri`, and runs the `kubernetes` and `signed`
+authentication cases through a locally started gateway.
 
 Required commands:
 
@@ -21,7 +36,8 @@ Required commands:
 - `scp`
 - `sftp`
 - `ssh-keygen`
-- `kind`, only when `KUBE_SSH_E2E_USE_KIND=true`
+- `kind`
+- rootful `podman` reachable through `sudo`
 
 `make test-e2e` builds the gateway for the host OS and a Linux `kube-ssh-helper` for injection into test pods. Override the helper path or architecture with:
 
@@ -31,6 +47,7 @@ KUBE_SSH_E2E_HELPER_PATH=/path/to/kube-ssh-helper make test-e2e
 E2E_HELPER_GOARCH=arm64 make test-e2e
 KUBE_SSH_E2E_KIND_IMAGE=kindest/node:v1.31.0 make test-e2e
 E2E_KIND_CREATE_TIMEOUT=10m E2E_TIMEOUT=15m make test-e2e
+E2E_CLUSTER_NAME=kube-ssh-e2e make test-e2e
 ```
 
 Filter tests with Kubernetes-style variables:

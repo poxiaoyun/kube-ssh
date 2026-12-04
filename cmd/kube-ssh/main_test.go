@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spf13/pflag"
+	"xiaoshiai.cn/kube-ssh/pkg/flagenv"
 )
 
 func TestAuthenticationMethodFlags(t *testing.T) {
@@ -52,8 +53,8 @@ func TestLoadEnv(t *testing.T) {
 	flags.DurationVar(&timeout, "policy-default-idle-timeout", 0, "")
 	flags.StringArrayVar(&capabilities, "policy-default-capability", []string{"*"}, "")
 
-	if err := loadEnv(flags); err != nil {
-		t.Fatalf("loadEnv() error = %v", err)
+	if err := flagenv.Load(flags); err != nil {
+		t.Fatalf("flagenv.Load() error = %v", err)
 	}
 	if address != ":2022" {
 		t.Fatalf("listen address = %q, want :2022", address)
@@ -75,8 +76,8 @@ func TestLoadEnvGatewayConfiguration(t *testing.T) {
 	flags.StringVar(&gatewayClassName, "gateway-class-name", "", "")
 	flags.StringArrayVar(&advertiseAddresses, "advertise-address", nil, "")
 
-	if err := loadEnv(flags); err != nil {
-		t.Fatalf("loadEnv() error = %v", err)
+	if err := flagenv.Load(flags); err != nil {
+		t.Fatalf("flagenv.Load() error = %v", err)
 	}
 	if gatewayClassName != "public" {
 		t.Fatalf("gateway class = %q, want public", gatewayClassName)
@@ -92,8 +93,8 @@ func TestLoadEnvPreservesQuotedSliceValue(t *testing.T) {
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	flags.StringArrayVar(&keys, "authorized-key", nil, "")
 
-	if err := loadEnv(flags); err != nil {
-		t.Fatalf("loadEnv() error = %v", err)
+	if err := flagenv.Load(flags); err != nil {
+		t.Fatalf("flagenv.Load() error = %v", err)
 	}
 	if len(keys) != 1 || keys[0] != "alice=ssh-ed25519 AAAA comment" {
 		t.Fatalf("authorized keys = %#v", keys)
@@ -109,8 +110,8 @@ func TestLoadEnvDoesNotOverrideCommandLine(t *testing.T) {
 		t.Fatalf("Parse() error = %v", err)
 	}
 
-	if err := loadEnv(flags); err != nil {
-		t.Fatalf("loadEnv() error = %v", err)
+	if err := flagenv.Load(flags); err != nil {
+		t.Fatalf("flagenv.Load() error = %v", err)
 	}
 	if address != ":3022" {
 		t.Fatalf("listen address = %q, want command-line value :3022", address)
@@ -123,8 +124,8 @@ func TestLoadEnvRejectsInvalidValue(t *testing.T) {
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	flags.DurationVar(&timeout, "policy-default-idle-timeout", 0, "")
 
-	if err := loadEnv(flags); err == nil {
-		t.Fatal("loadEnv() error = nil, want invalid duration error")
+	if err := flagenv.Load(flags); err == nil {
+		t.Fatal("flagenv.Load() error = nil, want invalid duration error")
 	}
 }
 

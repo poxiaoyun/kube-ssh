@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
+	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	webhookclient "xiaoshiai.cn/kube-ssh/pkg/webhook"
 )
@@ -17,102 +18,116 @@ const (
 
 // Options configures the kube-ssh gateway.
 type Options struct {
-	ListenAddress      string
-	GatewayClassName   string
-	AdvertiseAddresses []string
-	HostKeyFile        string
-	Kubeconfig         string
-	PodSSH             PodSSHOptions
-	Helper             HelperOptions
-	AccessPolicy       AccessPolicyOptions
-	Policy             PolicyOptions
-	Metrics            MetricsOptions
-	Audit              AuditOptions
-	Authentication     AuthenticationOptions
-	Authorization      AuthorizationOptions
-	SSHProxy           SSHProxyOptions
+	ListenAddress      string                `json:"listenAddress,omitempty"`
+	GatewayClassName   string                `json:"gatewayClassName,omitempty"`
+	AdvertiseAddresses []string              `json:"advertiseAddresses,omitempty"`
+	HostKeyFile        string                `json:"hostKeyFile,omitempty"`
+	Kubeconfig         string                `json:"kubeconfig,omitempty"`
+	PodSSH             PodSSHOptions         `json:"podSSH,omitempty"`
+	Helper             HelperOptions         `json:"helper,omitempty"`
+	AccessPolicy       AccessPolicyOptions   `json:"accessPolicy,omitempty"`
+	Policy             PolicyOptions         `json:"policy,omitempty"`
+	Metrics            MetricsOptions        `json:"metrics,omitempty"`
+	Audit              AuditOptions          `json:"audit,omitempty"`
+	Authentication     AuthenticationOptions `json:"authentication,omitempty"`
+	Authorization      AuthorizationOptions  `json:"authorization,omitempty"`
+	SSHProxy           SSHProxyOptions       `json:"sshProxy,omitempty"`
 }
 
 // SSHProxyOptions configures outbound SSH transport establishment.
 type SSHProxyOptions struct {
-	ConnectTimeout time.Duration
+	ConnectTimeout time.Duration `json:"connectTimeout,omitempty"`
 }
 
 // PodSSHOptions selects the transport used by Pod SSH.
 type PodSSHOptions struct {
-	Transport string
-	CRI       CRITransportOptions
+	Transport string               `json:"transport,omitempty"`
+	Node      NodeTransportOptions `json:"node,omitempty"`
 }
 
-// CRITransportOptions configures the gateway-to-node CRI transport.
-type CRITransportOptions struct {
-	Port       int
-	ServerName string
-	CAFile     string
-	CertFile   string
-	KeyFile    string
+// NodeTransportOptions configures the gateway-to-node transport.
+type NodeTransportOptions struct {
+	Port       int             `json:"port,omitempty"`
+	ServerName string          `json:"serverName,omitempty"`
+	CAFile     string          `json:"caFile,omitempty"`
+	Auth       cri.AuthOptions `json:"auth,omitempty"`
 }
 
+// PolicyOptions holds policy defaults and the upper limits they may reach.
 type PolicyOptions struct {
-	Defaults PolicyRuleOptions
-	Limits   PolicyRuleOptions
+	Defaults PolicyRuleOptions `json:"defaults,omitempty"`
+	Limits   PolicyRuleOptions `json:"limits,omitempty"`
 }
 
+// PolicyRuleOptions describes one layer of Pod SSH policy.
 type PolicyRuleOptions struct {
-	ContainerMode            string
-	Capabilities             []string
-	EnvAllowlist             []string
-	LocalForwardDestinations []string
-	RemoteForwardBinds       []string
-	DefaultShell             string
-	Shells                   []string
-	IdleTimeout              time.Duration
-	MaxDuration              time.Duration
+	ContainerMode            string        `json:"containerMode,omitempty"`
+	Capabilities             []string      `json:"capabilities,omitempty"`
+	EnvAllowlist             []string      `json:"envAllowlist,omitempty"`
+	LocalForwardDestinations []string      `json:"localForwardDestinations,omitempty"`
+	RemoteForwardBinds       []string      `json:"remoteForwardBinds,omitempty"`
+	DefaultShell             string        `json:"defaultShell,omitempty"`
+	Shells                   []string      `json:"shells,omitempty"`
+	IdleTimeout              time.Duration `json:"idleTimeout,omitempty"`
+	MaxDuration              time.Duration `json:"maxDuration,omitempty"`
 }
 
+// AccessPolicyOptions configures Access CRD authentication and authorization.
 type AccessPolicyOptions struct {
-	Enabled   bool
-	Namespace string
+	Enabled   bool   `json:"enabled,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
 }
 
+// AuthenticationOptions configures inbound SSH credential providers.
 type AuthenticationOptions struct {
 	// Methods limits advertised SSH authentication methods. Nil enables all supported methods.
-	Methods        []string
-	Anonymous      bool
-	AuthorizedKeys []authn.AuthorizedKeyEntry
-	Passwords      []authn.PasswordEntry
-	Webhook        webhookclient.Options
+	Methods        []string                   `json:"methods,omitempty"`
+	Anonymous      bool                       `json:"anonymous,omitempty"`
+	AuthorizedKeys []authn.AuthorizedKeyEntry `json:"authorizedKeys,omitempty"`
+	Passwords      []authn.PasswordEntry      `json:"passwords,omitempty"`
+	Webhook        webhookclient.Options      `json:"webhook,omitempty"`
 }
 
+// AuthorizationOptions configures operation authorization.
 type AuthorizationOptions struct {
-	AllowAll      bool
-	KubernetesSAR bool
-	Webhook       webhookclient.Options
+	AllowAll      bool                  `json:"allowAll,omitempty"`
+	KubernetesSAR bool                  `json:"kubernetesSAR,omitempty"`
+	Webhook       webhookclient.Options `json:"webhook,omitempty"`
 }
 
+// HelperOptions configures the helper binary injected into target containers.
 type HelperOptions struct {
-	Path      string
-	RemoteDir string
+	Path      string `json:"path,omitempty"`
+	RemoteDir string `json:"remoteDir,omitempty"`
 }
 
+// MetricsOptions configures the metrics and health HTTP server.
 type MetricsOptions struct {
-	ListenAddress string
-	Path          string
+	ListenAddress string `json:"listenAddress,omitempty"`
+	Path          string `json:"path,omitempty"`
 }
 
+// AuditOptions configures audit event buffering.
 type AuditOptions struct {
-	QueueSize    int
-	FlushTimeout time.Duration
+	QueueSize    int           `json:"queueSize,omitempty"`
+	FlushTimeout time.Duration `json:"flushTimeout,omitempty"`
 }
 
 // NewDefaultOptions returns the gateway's built-in configuration defaults.
 func NewDefaultOptions() *Options {
 	return &Options{
 		ListenAddress: ":2222",
-		PodSSH: PodSSHOptions{Transport: PodSSHTransportAPIServer, CRI: CRITransportOptions{
-			Port: 10443, ServerName: "kube-ssh-node.kube-ssh.svc",
-		}},
-		Helper:  HelperOptions{RemoteDir: "/tmp"},
+		PodSSH: PodSSHOptions{
+			Transport: PodSSHTransportAPIServer,
+			Node: NodeTransportOptions{
+				Port:       10443,
+				ServerName: "kube-ssh-node.kube-ssh.svc",
+				Auth: cri.AuthOptions{
+					Mode: cri.AuthModeKubernetes,
+				},
+			},
+		},
+		Helper:  HelperOptions{Path: "/usr/local/bin/kube-ssh-helper", RemoteDir: "/tmp"},
 		Metrics: MetricsOptions{Path: "/metrics"},
 		Audit:   AuditOptions{QueueSize: 4096, FlushTimeout: 5 * time.Second},
 		SSHProxy: SSHProxyOptions{

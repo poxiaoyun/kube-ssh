@@ -92,7 +92,7 @@ flowchart LR
     backend --> apitransport
     backend --> critransport
     apitransport <-->|exec / portforward| apiserver
-    critransport -.->|mTLS direct stream\nCRI transport| node
+    critransport -.->|TLS + OIDC / signature\nCRI transport| node
     node -->|CRI v1 streaming| runtime
     apiserver --> kubelet
     kubelet --> runtime
@@ -164,19 +164,24 @@ Pod 的 exec、SCP、SFTP 执行层依赖 `sshprotocol.ServerSession`，通过�
 ### Node 数据面
 
 高流量场景可将 Pod transport 切换为严格的 CRI 模式：Gateway 根据已解析 Pod
-的 UID、NodeName 和 HostIP，通过 mTLS 主动连接该节点上的 `kube-ssh-node` DaemonSet；
+的 UID、NodeName 和 HostIP，通过 TLS 主动连接该节点上的 `kube-ssh-node` DaemonSet；
 Node 组件通过本机 Unix socket 调用 CRI v1，取得 exec/port-forward streaming URL
 并代理 SPDY stream。Pod UID 在 SSH 连接解析时绑定，Node 组件只接受 CRI 中唯一的
 Ready sandbox 和唯一的 Running container，避免同名 Pod 重建后的目标漂移。
 
 CRI 模式不会在故障时回退到 API Server streaming。API Server 只保留控制面和
 授权流量，因此 ClusterRole 不需要 `pods/exec` 或 `pods/portforward`。Node 组件
-持有 CRI socket，属于节点级高权限组件，必须使用专用 mTLS CA、限制 Secret
-访问和网络入口，并限制 DaemonSet 的变更权限。Node 组件动态监听服务端证书和
-客户端 CA 文件变化，新连接可直接使用轮换后的凭据，无需重启 DaemonSet。
+持有 CRI socket，属于节点级高权限组件，必须限制 Secret 访问和网络入口，
+并限制 DaemonSet 的变更权限。Node 组件加载服务端证书并动态重载，轮换后新连接
+无需重启 DaemonSet。
 
-Gateway 到 Node 的证书加载、服务端身份校验和客户端证书认证由 client-go
-streaming transport 统一负责；各 operation 不维护独立的 TLS 校验路径。
+Gateway 使用 `kubernetes`、`oidc` 或 `signed` 模式向 Node 证明身份，模式由
+部署显式配置，不做协商或降级。`kubernetes` 是 `oidc` 的 in-cluster 快捷模式，
+默认使用集群 JWKS 端点和固定 audience。`oidc` 验证 JWT 的 issuer、
+audience、subject 和 JWKS 签名；
+`signed` 验证覆盖 method、RequestURI、key ID、timestamp 和 nonce 的 Ed25519
+签名。TLS 只负责机密性和服务端身份校验，客户端身份由认证 adapter 负责，
+各 operation 不维护独立的认证路径。
 
 **Audit Sink**：接收 Audit Recorder 输出的结构化事件。当前实现写入 stdout JSON。
 
@@ -768,7 +773,7 @@ public key 认证 request：
 ## 部署与高可用
 
 - **部署形态**：以 Kubernetes Deployment 运行，通过 LoadBalancer Service 对外暴露 SSH 端口。多租户/多集群入口可按需拆分 Deployment 和 host key。
-- **可选 Node 数据面**：每个 Linux 节点运行一个 `kube-ssh-node` hostNetwork DaemonSet，挂载本机 CRI Unix socket；Gateway 通过节点 HostIP 和 mTLS 直连 Node 组件。
+- **可选 Node 数据面**：每个 Linux 节点运行一个 `kube-ssh-node` hostNetwork DaemonSet，挂载本机 CRI Unix socket；Gateway 通过节点 HostIP 和 TLS 直连 Node 组件，并用 OIDC 或 Ed25519 签名认证。
 - **Host key 共享**：多副本网关从同一个文件来源挂载 host key，保证同一 DNS 入口的 key 稳定。Kubernetes 中可用 Secret 挂载实现，轮换由部署系统处理。
 - **无状态设计**：网关本身无持久状态，会话维持在进程 goroutine 中。滚动更新时正在进行的会话随旧 Pod 终止而断开，客户端需重连。
 - **Graceful drain**：配置 `preStop` hook（可设等待时长），期间拒绝新连接，等已有会话自然结束再退出；超出等待时长的会话强制断开。
@@ -825,7 +830,7 @@ public key 认证 request：
 | `podssh` / `sshproxy` | 两个完整 connection protocol adapter；前者终结协议并执行 Pod operation，后者代理完整上游 SSH |
 | `podssh/backend` | Pod SSH 的 Pod operation 和 helper 语义；通过 transport seam 隐藏具体执行路径 |
 | `podssh/backend/apiserver` | 通过 Kubernetes API Server 的 `pods/exec`、`pods/portforward` 执行 operation，并负责网关侧 helper 注入 |
-| `podssh/backend/cri` | Gateway 到 Node 数据面的 mTLS/SPDY transport；`podssh/backend/cri/node` 负责 Node 到 CRI v1 runtime 的执行 |
+| `podssh/backend/cri` | Gateway 到 Node 数据面的 TLS/SPDY transport 与 OIDC/签名认证；`podssh/backend/cri/node` 负责 Node 到 CRI v1 runtime 的执行 |
 | `podssh/backend/helper` | 容器内 helper 协议、client/server runtime、SFTP/SCP 与 forwarding 能力 |
 | `podtarget` | Kubernetes Pod target 的表示、解析、container 选择和 Pod 实例绑定 |
 | `accesspolicy` | Access CRD 的认证、目标/endpoint 选择、授权、状态和 informer runtime |
