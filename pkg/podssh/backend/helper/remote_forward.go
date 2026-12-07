@@ -189,30 +189,15 @@ func (l *remoteTCPListener) run(ctx context.Context) error {
 			}
 			return err
 		}
-		if err := l.connection.Go(func(ctx context.Context) error {
-			proxyRemoteListenerConnection(ctx, l.connection, l.actualBind, l.requestedBind, tcpConn)
-			return nil
-		}); err != nil {
-			_ = tcpConn.Close()
+		originHost, originPort, _ := net.SplitHostPort(tcpConn.RemoteAddr().String())
+		headers := remoteConnectionHeaders(l.actualBind, l.requestedBind, originHost, originPort)
+		if err := l.connection.ForwardStream(tcpConn.(*net.TCPConn), headers); err != nil {
 			return nil
 		}
 	}
 }
 
 func (l *remoteTCPListener) Close() error { return l.listener.Close() }
-
-func proxyRemoteListenerConnection(ctx context.Context, server *spdyrpc.Connection, bind, requestedBind string, tcpConn net.Conn) {
-	defer tcpConn.Close()
-	originHost, originPortText, _ := net.SplitHostPort(tcpConn.RemoteAddr().
-		String())
-	originPort, _ := strconv.ParseUint(originPortText, 10, 32)
-	stream, err := server.CreateStream(remoteConnectionHeaders(bind, requestedBind, originHost, strconv.FormatUint(originPort, 10)))
-	if err != nil {
-		return
-	}
-	defer stream.Reset()
-	_ = ioproxy.Proxy(ctx, tcpConn.(*net.TCPConn), spdyStreamHalfCloser{Stream: stream})
-}
 
 // remoteForwardClient manages the client side of remote forwarding. A
 // listener is registered before its listen RPC completes because the helper
@@ -234,21 +219,10 @@ type RemoteListener struct {
 	actualBind string
 	actualPort uint32
 
-	// incoming and closed are protected by mu so cancel/close cannot race with
-	// dispatch and enqueue a stream after the forward has been closed.
-	mu       sync.Mutex
-	cond     *sync.Cond
-	incoming []remoteIncoming
-	closed   bool
-	closeErr error
+	incoming *spdyrpc.IncomingStreams[ConnectionInfo]
 
 	cancelOnce sync.Once
 	cancelErr  error
-}
-
-type remoteIncoming struct {
-	stream httpstream.Stream
-	info   ConnectionInfo
 }
 
 func newRemoteForwardClient(helper *Client) *remoteForwardClient {
@@ -260,8 +234,7 @@ func newRemoteForwardClient(helper *Client) *remoteForwardClient {
 
 func (c *remoteForwardClient) Listen(ctx context.Context, host string, port uint32) (*RemoteListener, error) {
 	bind := net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10))
-	forward := &RemoteListener{client: c}
-	forward.cond = sync.NewCond(&forward.mu)
+	forward := &RemoteListener{client: c, incoming: spdyrpc.NewIncomingStreams[ConnectionInfo](c.helper.conn)}
 	// Register before the RPC completes. The helper may accept a connection
 	// immediately after listen succeeds, before this call receives the response.
 	if !c.add(bind, forward) {
@@ -270,14 +243,14 @@ func (c *remoteForwardClient) Listen(ctx context.Context, host string, port uint
 	response := remoteListenResponse{}
 	if err := c.helper.call(ctx, methodRemoteListen, remoteListenRequest{Bind: bind}, &response); err != nil {
 		c.removeIfMatch(bind, forward)
-		forward.closeLocal(err)
+		forward.incoming.Stop(err)
 		return nil, err
 	}
 
 	forward.actualBind = response.ActualBind
 	forward.actualPort = response.ActualPort
 	if !c.rekey(bind, forward.actualBind, forward) {
-		forward.closeLocal(context.Canceled)
+		forward.incoming.Stop(context.Canceled)
 		return nil, fmt.Errorf("remote-forward listener closed")
 	}
 	return forward, nil
@@ -316,20 +289,20 @@ func (c *remoteForwardClient) rekey(oldBind, newBind string, forward *RemoteList
 	return true
 }
 
-func (c *remoteForwardClient) dispatch(incoming remoteIncoming) {
+func (c *remoteForwardClient) dispatch(stream httpstream.Stream, info ConnectionInfo) {
 	c.mu.Lock()
-	forward := c.forwards[incoming.info.Bind]
+	forward := c.forwards[info.Bind]
 	if forward == nil {
 		// Port 0 listeners can produce a connection stream with the actual bind
 		// before Listen has re-keyed the map under that actual address.
-		forward = c.forwards[incoming.info.RequestedBind]
+		forward = c.forwards[info.RequestedBind]
 	}
 	c.mu.Unlock()
 	if forward == nil {
-		_ = incoming.stream.Reset()
+		_ = stream.Reset()
 		return
 	}
-	forward.deliver(incoming)
+	forward.incoming.Deliver(stream, info, nil)
 }
 
 func (c *remoteForwardClient) removeForward(forward *RemoteListener) {
@@ -354,7 +327,7 @@ func (c *remoteForwardClient) close() {
 	c.mu.Unlock()
 
 	for _, forward := range forwards {
-		forward.closeLocal(ErrClientClosed)
+		forward.incoming.Stop(ErrClientClosed)
 	}
 }
 
@@ -366,38 +339,11 @@ func (f *RemoteListener) ActualPort() uint32 {
 // Accept waits for the next connection, listener closure, or context cancellation.
 // The caller owns the returned stream.
 func (f *RemoteListener) Accept(ctx context.Context) (ioproxy.HalfCloser, ConnectionInfo, error) {
-	ctxDone := context.AfterFunc(ctx, func() {
-		f.mu.Lock()
-		f.cond.Broadcast()
-		f.mu.Unlock()
-	})
-	defer ctxDone()
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for {
-		if len(f.incoming) > 0 {
-			incoming := f.incoming[0]
-			copy(f.incoming, f.incoming[1:])
-			f.incoming = f.incoming[:len(f.incoming)-1]
-			return spdyStreamHalfCloser{Stream: incoming.stream}, incoming.info, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, ConnectionInfo{}, err
-		}
-		if f.closed && f.closeErr != nil {
-			return nil, ConnectionInfo{}, f.closeErr
-		}
-		select {
-		case <-f.client.helper.closed:
-			return nil, ConnectionInfo{}, ErrClientClosed
-		default:
-		}
-		if f.closed {
-			return nil, ConnectionInfo{}, context.Canceled
-		}
-		f.cond.Wait()
+	stream, info, err := f.incoming.Accept(ctx)
+	if err != nil {
+		return nil, ConnectionInfo{}, err
 	}
+	return stream, info, nil
 }
 
 // Cancel stops the listener and pending accepts without closing accepted streams.
@@ -405,7 +351,7 @@ func (f *RemoteListener) Accept(ctx context.Context) (ioproxy.HalfCloser, Connec
 func (f *RemoteListener) Cancel(ctx context.Context) error {
 	f.cancelOnce.Do(func() {
 		f.client.removeForward(f)
-		f.closeLocal(context.Canceled)
+		f.incoming.Stop(context.Canceled)
 		f.cancelErr = f.client.helper.call(ctx, methodRemoteStop, remoteStopRequest{Bind: f.actualBind}, nil)
 		if errors.Is(f.cancelErr, ErrClientClosed) {
 			f.cancelErr = nil
@@ -414,56 +360,16 @@ func (f *RemoteListener) Cancel(ctx context.Context) error {
 	return f.cancelErr
 }
 
-func (f *RemoteListener) deliver(incoming remoteIncoming) {
-	f.mu.Lock()
-	if f.closed {
-		f.mu.Unlock()
-		_ = incoming.stream.Reset()
-		return
-	}
-	select {
-	case <-f.client.helper.closed:
-		f.mu.Unlock()
-		_ = incoming.stream.Reset()
-		return
-	default:
-	}
-	f.incoming = append(f.incoming, incoming)
-	f.cond.Signal()
-	f.mu.Unlock()
-}
-
-func (f *RemoteListener) closeLocal(err error) {
-	f.mu.Lock()
-	if f.closed {
-		f.mu.Unlock()
-		return
-	}
-	f.closed = true
-	f.closeErr = err
-	pending := f.incoming
-	f.incoming = nil
-	f.cond.Broadcast()
-	f.mu.Unlock()
-
-	for _, incoming := range pending {
-		_ = incoming.stream.Reset()
-	}
-}
-
-func remoteIncomingFromStream(stream httpstream.Stream) (remoteIncoming, error) {
-	bind, requestedBind, originHost, originPortText := remoteConnectionHeaderValues(stream.Headers())
+func remoteConnectionInfo(headers http.Header) (ConnectionInfo, error) {
+	bind, requestedBind, originHost, originPortText := remoteConnectionHeaderValues(headers)
 	originPort, err := strconv.ParseUint(originPortText, 10, 32)
 	if err != nil {
-		return remoteIncoming{}, fmt.Errorf("invalid origin port %q: %w", originPortText, err)
+		return ConnectionInfo{}, fmt.Errorf("invalid origin port %q: %w", originPortText, err)
 	}
-	return remoteIncoming{
-		stream: stream,
-		info: ConnectionInfo{
-			Bind:          bind,
-			RequestedBind: requestedBind,
-			OriginHost:    originHost,
-			OriginPort:    uint32(originPort),
-		},
+	return ConnectionInfo{
+		Bind:          bind,
+		RequestedBind: requestedBind,
+		OriginHost:    originHost,
+		OriginPort:    uint32(originPort),
 	}, nil
 }

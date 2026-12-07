@@ -94,11 +94,11 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) handleRemoteStream(stream httpstream.Stream) error {
-	incoming, err := remoteIncomingFromStream(stream)
+	info, err := remoteConnectionInfo(stream.Headers())
 	if err != nil {
 		return err
 	}
-	c.remoteForward.dispatch(incoming)
+	c.remoteForward.dispatch(stream, info)
 	return nil
 }
 

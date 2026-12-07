@@ -4,7 +4,6 @@ package helper
 import (
 	"runtime"
 
-	"k8s.io/streaming/pkg/httpstream"
 	"xiaoshiai.cn/kube-ssh/pkg/version"
 )
 
@@ -54,11 +53,3 @@ func CurrentManifest() Manifest {
 func Capabilities() []string {
 	return []string{CapabilityDial, CapabilityRemoteForward, CapabilityAgentForward, CapabilitySFTP, CapabilitySCP}
 }
-
-// SPDY Close sends FIN; Reset also releases the local read side.
-type spdyStreamHalfCloser struct {
-	httpstream.Stream
-}
-
-func (s spdyStreamHalfCloser) CloseWrite() error { return s.Stream.Close() }
-func (s spdyStreamHalfCloser) Close() error      { return s.Stream.Reset() }

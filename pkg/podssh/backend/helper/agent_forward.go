@@ -110,24 +110,10 @@ func (m *agentForwardService) run(ctx context.Context, listener net.Listener) er
 			}
 			return nil
 		}
-		if err := m.connection.Go(func(ctx context.Context) error {
-			m.proxy(ctx, conn)
-			return nil
-		}); err != nil {
-			_ = conn.Close()
+		if err := m.connection.ForwardStream(conn.(*net.UnixConn), agentConnectionHeaders()); err != nil {
 			return nil
 		}
 	}
-}
-
-func (m *agentForwardService) proxy(ctx context.Context, conn net.Conn) {
-	defer conn.Close()
-	stream, err := m.connection.CreateStream(agentConnectionHeaders())
-	if err != nil {
-		return
-	}
-	defer stream.Reset()
-	_ = ioproxy.Proxy(ctx, conn.(*net.UnixConn), spdyStreamHalfCloser{Stream: stream})
 }
 
 func decodeEmptyPayload(payload spdyrpc.RawMessage) error {
@@ -194,11 +180,7 @@ type AgentListener struct {
 	client     *agentForwardClient
 	socketPath string
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	incoming []httpstream.Stream
-	closed   bool
-	closeErr error
+	incoming *spdyrpc.IncomingStreams[struct{}]
 
 	cancelOnce sync.Once
 	cancelErr  error
@@ -209,7 +191,7 @@ func newAgentForwardClient(helper *Client) *agentForwardClient {
 }
 
 func (c *agentForwardClient) Listen(ctx context.Context) (*AgentListener, error) {
-	forward := newAgentListener(c)
+	forward := &AgentListener{client: c, incoming: spdyrpc.NewIncomingStreams[struct{}](c.helper.conn)}
 	c.mu.Lock()
 	if c.forward != nil {
 		c.mu.Unlock()
@@ -221,17 +203,11 @@ func (c *agentForwardClient) Listen(ctx context.Context) (*AgentListener, error)
 	response := agentListenResponse{}
 	if err := c.helper.call(ctx, methodAgentListen, nil, &response); err != nil {
 		c.removeIfMatch(forward)
-		forward.closeLocal(err)
+		forward.incoming.Stop(err)
 		return nil, err
 	}
 	forward.socketPath = response.SocketPath
 	return forward, nil
-}
-
-func newAgentListener(client *agentForwardClient) *AgentListener {
-	forward := &AgentListener{client: client}
-	forward.cond = sync.NewCond(&forward.mu)
-	return forward
 }
 
 func (c *agentForwardClient) dispatch(stream httpstream.Stream) {
@@ -242,7 +218,7 @@ func (c *agentForwardClient) dispatch(stream httpstream.Stream) {
 		_ = stream.Reset()
 		return
 	}
-	forward.deliver(stream)
+	forward.incoming.Deliver(stream, struct{}{}, nil)
 }
 
 func (c *agentForwardClient) removeIfMatch(forward *AgentListener) {
@@ -259,7 +235,7 @@ func (c *agentForwardClient) close() {
 	c.forward = nil
 	c.mu.Unlock()
 	if forward != nil {
-		forward.closeLocal(ErrClientClosed)
+		forward.incoming.Stop(ErrClientClosed)
 	}
 }
 
@@ -271,38 +247,11 @@ func (f *AgentListener) SocketPath() string {
 // Accept waits for the next agent connection, listener closure, or cancellation.
 // The caller owns the returned stream.
 func (f *AgentListener) Accept(ctx context.Context) (ioproxy.HalfCloser, error) {
-	stopWakeup := context.AfterFunc(ctx, func() {
-		f.mu.Lock()
-		f.cond.Broadcast()
-		f.mu.Unlock()
-	})
-	defer stopWakeup()
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for {
-		if len(f.incoming) > 0 {
-			stream := f.incoming[0]
-			copy(f.incoming, f.incoming[1:])
-			f.incoming = f.incoming[:len(f.incoming)-1]
-			return spdyStreamHalfCloser{Stream: stream}, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if f.closed && f.closeErr != nil {
-			return nil, f.closeErr
-		}
-		select {
-		case <-f.client.helper.closed:
-			return nil, ErrClientClosed
-		default:
-		}
-		if f.closed {
-			return nil, context.Canceled
-		}
-		f.cond.Wait()
+	stream, _, err := f.incoming.Accept(ctx)
+	if err != nil {
+		return nil, err
 	}
+	return stream, nil
 }
 
 // Cancel stops the agent socket and pending accepts without closing accepted streams.
@@ -310,43 +259,11 @@ func (f *AgentListener) Accept(ctx context.Context) (ioproxy.HalfCloser, error) 
 func (f *AgentListener) Cancel(ctx context.Context) error {
 	f.cancelOnce.Do(func() {
 		f.client.removeIfMatch(f)
-		f.closeLocal(context.Canceled)
+		f.incoming.Stop(context.Canceled)
 		f.cancelErr = f.client.helper.call(ctx, methodAgentStop, nil, nil)
 		if errors.Is(f.cancelErr, ErrClientClosed) {
 			f.cancelErr = nil
 		}
 	})
 	return f.cancelErr
-}
-
-func (f *AgentListener) deliver(stream httpstream.Stream) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.closed {
-		_ = stream.Reset()
-		return
-	}
-	select {
-	case <-f.client.helper.closed:
-		_ = stream.Reset()
-		return
-	default:
-	}
-	f.incoming = append(f.incoming, stream)
-	f.cond.Signal()
-}
-
-func (f *AgentListener) closeLocal(err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.closed {
-		return
-	}
-	f.closed = true
-	f.closeErr = err
-	for _, stream := range f.incoming {
-		_ = stream.Reset()
-	}
-	f.incoming = nil
-	f.cond.Broadcast()
 }

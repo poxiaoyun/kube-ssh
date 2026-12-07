@@ -15,6 +15,63 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/spdyrpc"
 )
 
+func TestForwardStreamReleasesLocalOnFailure(t *testing.T) {
+	for _, state := range []string{"closed connection", "peer rejects stream"} {
+		t.Run(state, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			transport, peerTransport := net.Pipe()
+			connection, err := spdyrpc.NewClientConnection(ctx, transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer connection.Close()
+			peer, err := spdyrpc.NewServerConnection(ctx, peerTransport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+
+			if err := connection.Register("ready", spdyrpc.HandlerFunc(func(context.Context, spdyrpc.RawMessage) (any, error) {
+				return nil, nil
+			})); err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = connection.Serve() }()
+			go func() { _ = peer.Serve() }()
+			if err := peer.Call(ctx, "ready", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if state == "closed connection" {
+				_ = connection.Close()
+			}
+
+			local, app := net.Pipe()
+			defer app.Close()
+			if err := app.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			headers := http.Header{}
+			headers.Set(spdyrpc.StreamTypeHeader, "unregistered")
+			err = connection.ForwardStream(forwardedPipe{Conn: local}, headers)
+			if state == "closed connection" {
+				if !errors.Is(err, spdyrpc.ErrConnectionClosed) {
+					t.Fatalf("ForwardStream() error = %v, want ErrConnectionClosed", err)
+				}
+			} else if err != nil {
+				t.Fatalf("ForwardStream() error = %v", err)
+			}
+			if _, err := app.Read(make([]byte, 1)); err != io.EOF {
+				t.Fatalf("app Read() error = %v, want EOF", err)
+			}
+		})
+	}
+}
+
+type forwardedPipe struct{ net.Conn }
+
+func (forwardedPipe) CloseWrite() error { return nil }
+
 func TestConnectionGoErrorStopsServe(t *testing.T) {
 	ctx := t.Context()
 	leftTransport, rightTransport := net.Pipe()
