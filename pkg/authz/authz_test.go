@@ -98,6 +98,13 @@ func TestParseCapability(t *testing.T) {
 	if capability != CapabilityAgentForward {
 		t.Fatalf("capability = %q, want agent_forward", capability)
 	}
+	x11Capability, err := ParseCapability("x11_forward")
+	if err != nil {
+		t.Fatalf("ParseCapability(x11_forward) error = %v", err)
+	}
+	if x11Capability != CapabilityX11Forward {
+		t.Fatalf("capability = %q, want x11_forward", x11Capability)
+	}
 	if _, err := ParseCapability("unknown"); err == nil {
 		t.Fatal("ParseCapability() error = nil, want error")
 	}

@@ -73,6 +73,7 @@ probes instead.
 | Dynamic forwarding / SOCKS (`direct-tcpip`)                                | OpenSSH client SOCKS over local forwarding              |
 | Remote port forwarding (`tcpip-forward` / `forwarded-tcpip`)               | Listener through `kube-ssh-helper`                      |
 | Agent forwarding (`auth-agent-req@openssh.com` / `auth-agent@openssh.com`) | Agent socket through `kube-ssh-helper`                  |
+| X11 forwarding (`x11-req` / `x11`)                                         | Pod display through `kube-ssh-helper`; External through `ssh_extension` |
 | `ssh-copy-id` / `authorized_keys` enrollment                               | Not supported; credentials are managed through `Access` |
 
 The table describes the SSH capabilities exposed to clients. With the `cri` transport,
@@ -80,7 +81,8 @@ CRI exec/port-forward replaces the corresponding API-server transport, while
 `kube-ssh-helper` continues to provide the application-layer capabilities.
 For External Access, these protocol operations are forwarded to the upstream
 sshd after authorization; unknown channel/request extensions additionally
-require the `ssh_extension` capability.
+require the `ssh_extension` capability. X11 forwarding on External targets
+also requires `X11Forwarding yes` and `xauth` on the upstream sshd.
 
 ## SSH Proxy
 
@@ -554,6 +556,7 @@ An empty capability policy inherits the gateway defaults. Set
 | `local_forward`  | Pod-local, network, and dynamic/SOCKS forwarding (`direct-tcpip`) |
 | `remote_forward` | Remote listeners (`tcpip-forward`)                                |
 | `agent_forward`  | SSH agent forwarding                                              |
+| `x11_forward`    | Pod X11 forwarding; default off                                   |
 | `ssh_extension`  | Unknown SSH channel/request extensions for External Access        |
 
 ```yaml

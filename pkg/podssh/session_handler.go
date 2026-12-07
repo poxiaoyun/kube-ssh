@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sync"
 
 	"github.com/anmitsu/go-shlex"
 	cryptossh "golang.org/x/crypto/ssh"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
+	"xiaoshiai.cn/kube-ssh/pkg/x11"
 )
 
 var _ sshprotocol.ServerSession = (*serverSession)(nil)
@@ -45,6 +47,7 @@ type serverSession struct {
 	rawCmd       string
 	requestType  string
 	agentForward *sessionAgentForward
+	x11          *sessionX11Forward
 }
 
 func (s *serverSession) Write(p []byte) (int, error) {
@@ -90,6 +93,9 @@ func (s *serverSession) AgentForwardSocket() string {
 func (s *serverSession) handleRequests(requests <-chan *cryptossh.Request) {
 	stop := context.AfterFunc(s.ctx, func() { _ = s.Channel.Close() })
 	defer func() {
+		if s.x11 != nil {
+			s.x11.StopAccepting()
+		}
 		s.cancel()
 		_ = s.Channel.Close()
 		stop()
@@ -120,6 +126,8 @@ func (s *serverSession) handleRequests(requests <-chan *cryptossh.Request) {
 				s.handleWindowChangeRequest(request)
 			case sshprotocol.RequestAgentForward:
 				s.handleAgentForwardRequest(request)
+			case sshprotocol.RequestX11:
+				s.handleX11Request(request)
 			default:
 				// The Pod backend has no signal/break operation.
 				_ = request.Reply(false, nil)
@@ -220,6 +228,84 @@ func (s *serverSession) handleAgentForwardRequest(request *cryptossh.Request) {
 		s.agentForward = forward
 	}
 	_ = request.Reply(ok, nil)
+}
+
+// x11SessionEnvironment is an optional session capability used by the Pod
+// adapter to inject the X11 session environment.
+type x11SessionEnvironment interface {
+	X11Environment() (display, authority string, ok bool)
+}
+
+func (s *serverSession) X11Environment() (display, authority string, ok bool) {
+	if s.x11 == nil {
+		return "", "", false
+	}
+	return s.x11.Display(), s.x11.XauthorityPath(), true
+}
+
+func (s *serverSession) handleX11Request(request *cryptossh.Request) {
+	if s.started || s.x11 != nil {
+		_ = request.Reply(false, nil)
+		return
+	}
+	var payload struct {
+		SingleConnection bool
+		AuthProtocol     string
+		AuthCookie       string
+		Screen           uint32
+	}
+	if err := cryptossh.Unmarshal(request.Payload, &payload); err != nil {
+		slog.WarnContext(s.ctx, "parse x11-req failed", "err", err)
+		_ = request.Reply(false, nil)
+		return
+	}
+	x11Request, err := x11.NewRequest(payload.AuthProtocol, payload.AuthCookie, payload.Screen, payload.SingleConnection)
+	if err != nil {
+		slog.WarnContext(s.ctx, "invalid x11-req", "err", err)
+		_ = request.Reply(false, nil)
+		return
+	}
+	operation := sshprotocol.Operation{
+		ChannelType:         sshprotocol.ChannelSession,
+		RequestType:         sshprotocol.RequestX11,
+		X11Screen:           x11Request.Screen,
+		X11SingleConnection: x11Request.SingleConnection,
+	}
+	finish, err := s.protocol.begin(operation)
+	if err != nil {
+		if finish != nil {
+			finish(sshprotocol.OperationResult{})
+		}
+		slog.WarnContext(s.ctx, "x11 forwarding denied", "err", err)
+		_ = request.Reply(false, nil)
+		return
+	}
+	forward, err := s.protocol.backend.X11Forward(s.protocol.ctx, s.protocol.target, x11Request)
+	if err != nil {
+		finish(sshprotocol.OperationResult{Err: err})
+		slog.ErrorContext(s.ctx, "x11 forwarding failed", "err", err)
+		_ = request.Reply(false, nil)
+		return
+	}
+	state := &sessionX11Forward{
+		conn:    s.conn,
+		forward: forward,
+		finish:  finish,
+		ctx:     s.ctx,
+		done:    make(chan struct{}),
+	}
+	if !s.protocol.forwards.AddX11Forward(state) {
+		_ = forward.Close()
+		finish(sshprotocol.OperationResult{Err: errors.New("SSH connection is closing")})
+		_ = request.Reply(false, nil)
+		return
+	}
+	s.x11 = state
+	go s.protocol.serveX11(state)
+	if err := request.Reply(true, nil); err != nil {
+		state.Close()
+		s.cancel()
+	}
 }
 
 func parseSessionPTYRequest(payload []byte) (sshprotocol.PTY, bool) {

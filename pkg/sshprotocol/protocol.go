@@ -10,6 +10,7 @@ const (
 	ChannelDirectTCPIP    = "direct-tcpip"
 	ChannelForwardedTCPIP = "forwarded-tcpip"
 	ChannelAgent          = "auth-agent@openssh.com"
+	ChannelX11            = "x11"
 )
 
 // SSH request type identifiers shared by connection protocol adapters.
@@ -27,6 +28,7 @@ const (
 	RequestTCPIPForward       = "tcpip-forward"
 	RequestCancelTCPIPForward = "cancel-tcpip-forward"
 	RequestAgentForward       = "auth-agent-req@openssh.com"
+	RequestX11                = "x11-req"
 	RequestKeepalive          = "keepalive@openssh.com"
 	RequestNoMoreSessions     = "no-more-sessions@openssh.com"
 )
@@ -61,6 +63,9 @@ type Operation struct {
 	OriginPort      uint32
 	BindHost        string
 	BindPort        uint32
+
+	X11Screen           uint32
+	X11SingleConnection bool
 }
 
 // OperationResult reports the protocol-visible result of an operation.
@@ -68,6 +73,7 @@ type OperationResult struct {
 	Err            error
 	ExitCode       *int
 	ActualBindPort *uint32
+	X11Display     string
 }
 
 // FinishOperation closes a started operation lifecycle.

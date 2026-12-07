@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"xiaoshiai.cn/kube-ssh/pkg/spdyrpc"
+	x11spdy "xiaoshiai.cn/kube-ssh/pkg/x11/spdy"
 )
 
 // ServeConnection runs the helper-side forwarding server over stdin and stdout
@@ -40,5 +41,5 @@ func registerForwardingServices(connection *spdyrpc.Connection) error {
 			return err
 		}
 	}
-	return nil
+	return x11spdy.RegisterServer(connection)
 }

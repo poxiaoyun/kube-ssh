@@ -14,6 +14,7 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
+	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
@@ -163,4 +164,42 @@ func startExternalExecServer(t *testing.T) string {
 	}()
 	return listener.Addr().
 		String()
+}
+
+func TestConnectionOperationSpecMapsX11ByTargetKind(t *testing.T) {
+	pod := &target.Target{
+		Kind: target.KindPod,
+		Options: []target.Option{
+			{Key: "namespaces", Value: "default"},
+			{Key: "pods", Value: "app"},
+			{Key: "containers", Value: "main"},
+		},
+	}
+	spec := connectionOperationSpec(&operationContext{target: pod}, sshprotocol.Operation{
+		ChannelType:         sshprotocol.ChannelSession,
+		RequestType:         sshprotocol.RequestX11,
+		X11Screen:           10,
+		X11SingleConnection: true,
+	})
+	if spec.capability != authz.CapabilityX11Forward || spec.name != "x11" {
+		t.Fatalf("pod x11 spec = %+v", spec)
+	}
+	if got := spec.attrs.Extra["screen"]; len(got) != 1 || got[0] != "10" {
+		t.Fatalf("screen extra = %#v", got)
+	}
+	if got := spec.attrs.Extra["single_connection"]; len(got) != 1 || got[0] != "true" {
+		t.Fatalf("single extra = %#v", got)
+	}
+	if spec.auditFields["single_connection"] != "true" || spec.auditFields["screen"] != "10" {
+		t.Fatalf("audit fields = %#v", spec.auditFields)
+	}
+
+	external := &target.Target{Kind: target.KindExternalSSH, Options: []target.Option{{Key: "endpoints", Value: "main"}}}
+	spec = connectionOperationSpec(&operationContext{target: external}, sshprotocol.Operation{
+		ChannelType: sshprotocol.ChannelSession,
+		RequestType: sshprotocol.RequestX11,
+	})
+	if spec.capability != authz.CapabilitySSHExtension || spec.name != "ssh_extension" {
+		t.Fatalf("external x11 spec = %+v", spec)
+	}
 }

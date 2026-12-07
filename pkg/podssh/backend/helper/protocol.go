@@ -19,6 +19,7 @@ const (
 	CapabilityDial          = "dial"
 	CapabilityRemoteForward = "remote-forward"
 	CapabilityAgentForward  = "agent-forward"
+	CapabilityX11Forward    = "x11-forward"
 	CapabilitySFTP          = "sftp"
 	CapabilitySCP           = "scp"
 )
@@ -51,5 +52,5 @@ func CurrentManifest() Manifest {
 
 // Capabilities returns an independent list of the helper's supported operations.
 func Capabilities() []string {
-	return []string{CapabilityDial, CapabilityRemoteForward, CapabilityAgentForward, CapabilitySFTP, CapabilitySCP}
+	return []string{CapabilityDial, CapabilityRemoteForward, CapabilityAgentForward, CapabilityX11Forward, CapabilitySFTP, CapabilitySCP}
 }

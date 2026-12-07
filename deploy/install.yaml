@@ -107,6 +107,7 @@ spec:
                             - local_forward
                             - remote_forward
                             - agent_forward
+                            - x11_forward
                             - ssh_extension
                             type: string
                           type: array

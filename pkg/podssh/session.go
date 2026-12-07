@@ -45,6 +45,12 @@ func (s *Protocol) resolveSession(sess sshprotocol.ServerSession) (sshprotocol.O
 	if socket := sess.AgentForwardSocket(); socket != "" {
 		env = appendEnvOverride(env, sshprotocol.EnvironmentSSHAuthSock, socket)
 	}
+	if session, ok := sess.(x11SessionEnvironment); ok {
+		if display, authority, ok := session.X11Environment(); ok {
+			env = appendEnvOverride(env, "DISPLAY", display)
+			env = appendEnvOverride(env, "XAUTHORITY", authority)
+		}
+	}
 	if isPty && ptyInfo.Term != "" {
 		env = append(env, "TERM="+ptyInfo.Term)
 	}

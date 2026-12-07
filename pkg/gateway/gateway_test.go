@@ -30,6 +30,7 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
+	"xiaoshiai.cn/kube-ssh/pkg/x11"
 )
 
 func TestAccessSessionMaxDurationClosesSSHConnection(t *testing.T) {
@@ -228,6 +229,10 @@ func (b *agentForwardExecBackend) AgentForward(context.Context, backend.AgentFor
 	b.agentForwardCalls++
 	b.mu.Unlock()
 	return b.agentForward, nil
+}
+
+func (b *agentForwardExecBackend) X11Forward(context.Context, *target.Target, x11.Request) (x11.Forward, error) {
+	return nil, errors.New("unexpected X11Forward call")
 }
 
 func (b *agentForwardExecBackend) SFTP(context.Context, backend.StreamRequest) (int, error) {
@@ -545,6 +550,9 @@ func (benchmarkBackend) RemoteForward(context.Context, backend.RemoteForwardRequ
 	return nil, errors.New("not implemented")
 }
 func (benchmarkBackend) AgentForward(context.Context, backend.AgentForwardRequest) (backend.AgentForward, error) {
+	return nil, errors.New("not implemented")
+}
+func (benchmarkBackend) X11Forward(context.Context, *target.Target, x11.Request) (x11.Forward, error) {
 	return nil, errors.New("not implemented")
 }
 func (benchmarkBackend) SFTP(context.Context, backend.StreamRequest) (int, error) {

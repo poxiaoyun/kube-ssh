@@ -7,6 +7,7 @@ import (
 
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
+	"xiaoshiai.cn/kube-ssh/pkg/x11"
 )
 
 // TerminalSize is the PTY window size.
@@ -131,6 +132,9 @@ type Backend interface {
 	RemoteForward(ctx context.Context, req RemoteForwardRequest) (RemoteForward, error)
 	// AgentForward opens a target-local agent socket.
 	AgentForward(ctx context.Context, req AgentForwardRequest) (AgentForward, error)
+	// X11Forward provisions a target-local display and its Xauthority file.
+	// The forward accepts application connections and owns its helper session.
+	X11Forward(ctx context.Context, target *target.Target, req x11.Request) (x11.Forward, error)
 
 	// SFTP serves one SFTP subsystem session.
 	SFTP(ctx context.Context, req StreamRequest) (int, error)

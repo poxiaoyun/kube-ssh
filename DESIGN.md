@@ -30,7 +30,7 @@ Kubernetes exec 相比 Pod 内 sshd 的核心优势：
 ## 非目标
 
 - 不追求 100% 实现 OpenSSH server 所有扩展能力。
-- 不把 SSH remote forward、X11 forward 作为核心能力。
+- X11 forward 不进入默认核心能力；该能力默认关闭，需要显式授权。
 - 不在每个业务 Pod 中长期运行额外 daemon。
 - 不设计成通用 VPN 或全功能网络代理。
 - 不承诺复刻 Linux PAM、systemd、login shell、utmp/wtmp 等主机场景能力。
@@ -154,6 +154,8 @@ Pod 的 exec、SCP、SFTP 执行层依赖 `sshprotocol.ServerSession`，通过�
 一次执行任务，通过 `WaitGroup.Go` 管理任务；执行层共用授权和结果处理入口，
 由 session owner 发送一次退出状态。session 结束时取消 backend 执行、关闭
 窗口队列和 agent socket，并等待执行任务返回，不取消同连接的其他 session。
+X11 forwarding 是例外：session 结束只停止 listener；active `x11` channel 使用
+connection context，继续到关闭或连接结束。
 请求使用完整结构化解码，异常 payload 被拒绝；窗口队列仅保留最新尺寸，
 不会阻塞请求循环。Pod backend 未提供 signal/break 能力，对这类请求返回失败。
 
@@ -202,12 +204,14 @@ audience、subject 和 JWKS 签名；
 | 动态转发                         | `direct-tcpip` + SOCKS          | `ssh -D`            | 支持，受 capability/目标策略控制 |
 | 远程转发                         | `tcpip-forward` + helper + `forwarded-tcpip` | `ssh -R`            | 可选，需授权             |
 | Agent 转发                       | `auth-agent-req@openssh.com` + `auth-agent@openssh.com` | `ssh -A` | 支持，需 `agent_forward` capability |
+| X11 转发（Pod）                  | `x11-req` + `x11` + helper      | `ssh -X` / `ssh -Y` | 可选，需 `x11_forward` capability |
+| X11 转发（External）             | `x11-req` + `x11` 透传          | `ssh -X` / `ssh -Y` | 可选，需 `ssh_extension` capability |
 | SSH Proxy 协议扩展            | 未知 channel/request            | vendor extension    | 仅 `ssh_extension` capability 显式允许时透传 |
 
 **兼容原则：**
 
 - 已支持的 request，返回与 OpenSSH 相近的成功/失败/关闭顺序。
-- 不支持或未授权的 request 显式拒绝（例如当前未实现的 `x11-req`），不静默接受。
+- 不支持或未授权的 request 显式拒绝（例如未启用 `x11_forward` 的 Pod `x11-req`），不静默接受。
 - 目标在认证后按 connection 解析；同一 connection 内的每个 operation 独立做权限、资源和审计判断。
 - 不依赖 SSH client 输入的 hostname 做安全决策。
 
@@ -314,6 +318,17 @@ Pod/container process
 OpenSSH `auth-agent@openssh.com` channel；session 或 connection 结束时关闭 socket
 和 helper。网关不复制或持久化客户端私钥。
 
+### X11 转发 `ssh -X`
+
+X11 转发按目标类型分为两条路径：
+
+- **External Access**：网关把 `x11-req` 和 `x11` channel 作为未知扩展透传给上游 sshd；显式允许 `ssh_extension` 即可。上游 sshd 负责 display、cookie 和 Xauthority。
+- **Pod SSH**：网关自己终结 X11。`x11-req` 经过 `x11_forward` capability 授权后，helper 在目标容器内运行，在 Pod loopback `127.0.0.1:6010-6063` 上监听，写入临时 Xauthority，并向 session 注入 `DISPLAY` 和 `XAUTHORITY`。容器内应用连接 display 后，网关向客户端打开 `x11` channel。
+
+Pod 的 `x11_forward` 默认关闭，`allow: ["*"]` 包含它。`x11-req` 的 cookie 是十六进制字符串，Gateway 解码为二进制后由 helper 写入容器内 0600 临时 Xauthority；cookie 不进入审计、日志或 metrics。OpenSSH 客户端默认发送 fake cookie，由客户端的 X11 filter 在 setup 阶段替换为 real 或 untrusted 数据，kube-ssh 只透传字节流。session 结束只停止 listener；active `x11` channel 继续到关闭或 connection 结束。`x11` channel 由 server 发起，授权在 `x11-req` 完成；后续连接按 stream 记录 metrics。
+
+完整设计见 [X11_DESIGN.md](X11_DESIGN.md)。
+
 ## 标准 SSH 开发工具兼容
 
 kube-ssh 不针对某个 IDE 或客户端实现专用协议。只要客户端使用标准 SSH 能力，网关按 SSH server 行为处理：
@@ -338,6 +353,7 @@ Helper 仅用于 Kubernetes API 无法直接表达的高级能力：
 - 借 Pod 网络视角访问任意地址（`ssh -L` 到 Service DNS 或 `ssh -D`）
 - 在 Pod 网络 namespace 内监听远程转发端口（`ssh -R`）
 - 在 Pod 内提供临时 SSH agent socket
+- 在 Pod 内提供 X11 display listener 和临时 Xauthority（`ssh -X`）
 
 `sftp-server`/`scp` 不再作为目标容器依赖；SFTP/SCP 由 kube-ssh helper 在目标容器内提供。
 
@@ -349,7 +365,7 @@ helper 是单一静态二进制，按子命令启用：
 kube-ssh-helper dial --host <host> --port <port>   # Pod 网络 namespace 内 dial，stdin/stdout 转发
 kube-ssh-helper sftp                                # SFTP subsystem server
 kube-ssh-helper scp -t|-f ...                       # 传统 SCP sink/source server
-kube-ssh-helper serve                               # SPDY RPC/stream 服务，用于 remote/agent forwarding
+kube-ssh-helper serve                               # SPDY RPC/stream 服务，用于 remote/agent/X11 forwarding
 kube-ssh-helper version                             # 输出版本、提交、平台、协议版本和能力列表
 ```
 
@@ -533,8 +549,8 @@ operation 上再次校验 credential 容器约束。无 container suffix 时，�
   通过则返回 `NoOpinion`，后续 webhook、Access、SAR 等仍按 first decisive wins
   顺序决策。
 
-内置默认值为 Kubernetes 默认容器、全部已知的标准 capability、全部客户端环境变量和全部
-转发表达式；`ssh_extension` 必须显式允许，内置 limit 允许全部。容器模式支持 `KubernetesDefault`、`All` 和
+内置默认值为 Kubernetes 默认容器、除 `ssh_extension` 和 `x11_forward` 外的标准 capability、全部客户端环境变量和全部
+转发表达式；`ssh_extension` 和 `x11_forward` 必须显式允许，内置 limit 允许全部。容器模式支持 `KubernetesDefault`、`All` 和
 `None`。省略 container 时始终解析到 Pod 注解
 `kubectl.kubernetes.io/default-container` 指定的普通容器，未设置注解则使用
 `spec.containers[0]`。
@@ -545,7 +561,9 @@ Capability 策略采用继承式白名单语义：省略 `capabilities`、配置
 SSH Proxy 未知协议扩展。空对象不承担“拒绝全部”的特殊语义。
 
 Agent forwarding 是标准 `agent_forward` capability，不设置独立布尔开关。
-Local forwarding 使用 `allowDestinations`，remote forwarding 使用
+X11 forwarding 使用 `x11_forward` capability，默认关闭；External 模式的 X11
+由 `ssh_extension` 控制。X11 通过 helper 的 exec 路径执行，Kubernetes SAR 将其映射到
+`pods/exec`。Local forwarding 使用 `allowDestinations`，remote forwarding 使用
 `allowBinds`，两者均为 `host:port` 表达式并支持 `*` 通配。
 
 当前实现来源包括本地启动配置、Access CRD、Kubernetes SAR 和 HTTP webhook。
@@ -764,7 +782,9 @@ public key 认证 request：
 
 身份上下文包括原始 SSH username、认证主体 ID/name/email/groups、认证方法、
 公钥 fingerprint 和目标 namespace/pod/container。不得记录 password/token、
-公钥或私钥原文、Secret value、环境变量 value 和任意认证 Extra。
+公钥或私钥原文、Secret value、环境变量 value 和任意认证 Extra。X11 的
+auth protocol、cookie 和 Xauthority 内容同样不进入审计；X11 operation 只记录
+display、screen 和 single_connection。
 
 审计写入通过 `Sink` 接口抽象；当前默认 sink 是 stdout JSON。默认使用有界异步
 队列，队列满时丢弃新事件但不影响 SSH 请求，投递结果通过低基数 Prometheus
@@ -794,6 +814,9 @@ public key 认证 request：
 | `kube_ssh_stream_bytes_total`             | Counter   | 转发 stream 字节数                                     |
 | `kube_ssh_backend_operation_duration_seconds` | Histogram | Pod backend operation 时长                      |
 | `kube_ssh_audit_events_total`             | Counter   | 审计投递结果                                           |
+
+X11 转发的 stream 使用 `kind="x11"` 记录打开、关闭和双向字节数；operation 使用
+`capability="x11_forward"`。
 
 **结构化日志字段约定（JSON）：**
 
@@ -828,6 +851,8 @@ public key 认证 request：
 | `target` | 已解析目标、target hint、resolver 输入及 resolver chain |
 | `sshprotocol` | 一条已认证 SSH connection 的协议接口和共享 operation lifecycle |
 | `podssh` / `sshproxy` | 两个完整 connection protocol adapter；前者终结协议并执行 Pod operation，后者代理完整上游 SSH |
+| `x11` | X11 领域核心：Request/Xauthority/display listener 和 Forward 接口；不依赖 SSH、SPDY、Kubernetes |
+| `x11/spdy` | X11 display 的 SPDY RPC、stream 转发和生命周期 |
 | `podssh/backend` | Pod SSH 的 Pod operation 和 helper 语义；通过 transport seam 隐藏具体执行路径 |
 | `podssh/backend/apiserver` | 通过 Kubernetes API Server 的 `pods/exec`、`pods/portforward` 执行 operation，并负责网关侧 helper 注入 |
 | `podssh/backend/cri` | Gateway 到 Node 数据面的 TLS/SPDY transport 与 OIDC/签名认证；`podssh/backend/cri/node` 负责 Node 到 CRI v1 runtime 的执行 |

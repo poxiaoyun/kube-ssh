@@ -401,7 +401,7 @@ type CapabilityPolicy struct {
 
 // Capability is an SSH operation type.
 //
-// +kubebuilder:validation:Enum=shell;exec;scp;sftp;local_forward;remote_forward;agent_forward;ssh_extension
+// +kubebuilder:validation:Enum=shell;exec;scp;sftp;local_forward;remote_forward;agent_forward;x11_forward;ssh_extension
 type Capability string
 
 const (
@@ -412,6 +412,7 @@ const (
 	CapabilityLocalForward  Capability = "local_forward"
 	CapabilityRemoteForward Capability = "remote_forward"
 	CapabilityAgentForward  Capability = "agent_forward"
+	CapabilityX11Forward    Capability = "x11_forward"
 	CapabilitySSHExtension  Capability = "ssh_extension"
 )
 

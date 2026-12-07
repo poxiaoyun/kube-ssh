@@ -9,19 +9,22 @@ import (
 
 	"k8s.io/streaming/pkg/httpstream"
 	"xiaoshiai.cn/kube-ssh/pkg/spdyrpc"
+	"xiaoshiai.cn/kube-ssh/pkg/x11"
+	x11spdy "xiaoshiai.cn/kube-ssh/pkg/x11/spdy"
 )
 
 // ErrClientClosed indicates that an operation cannot continue because
 // the helper connection has closed.
 var ErrClientClosed = spdyrpc.ErrConnectionClosed
 
-// Client owns a helper connection and its remote and agent listeners.
+// Client owns a helper connection and its remote, agent, and X11 listeners.
 // Construct it with NewClient so listeners share the connection's lifetime.
 type Client struct {
 	conn *spdyrpc.Connection
 
 	remoteForward *remoteForwardClient
 	agentForward  *agentForwardClient
+	x11Forward    *x11spdy.Client
 	closed        chan struct{}
 
 	closeOnce sync.Once
@@ -48,6 +51,11 @@ func NewClient(ctx context.Context, stdin io.WriteCloser, stdout io.ReadCloser) 
 		_ = connection.Close()
 		return nil, err
 	}
+	client.x11Forward, err = x11spdy.NewClient(connection)
+	if err != nil {
+		_ = connection.Close()
+		return nil, err
+	}
 	go func() {
 		_ = connection.Serve()
 		_ = client.Close()
@@ -64,6 +72,11 @@ func (c *Client) ListenRemote(ctx context.Context, host string, port uint32) (*R
 // A connection may have only one active agent listener.
 func (c *Client) ListenAgent(ctx context.Context) (*AgentListener, error) {
 	return c.agentForward.Listen(ctx)
+}
+
+// ListenX11 opens one X11 display listener through this helper connection.
+func (c *Client) ListenX11(ctx context.Context, request x11.Request) (x11.Forward, error) {
+	return c.x11Forward.Listen(ctx, request)
 }
 
 func (c *Client) call(ctx context.Context, method string, in any, out any) error {
@@ -89,6 +102,7 @@ func (c *Client) Close() error {
 		_ = c.conn.Close()
 		c.remoteForward.close()
 		c.agentForward.close()
+		c.x11Forward.Close()
 	})
 	return nil
 }

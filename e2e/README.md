@@ -64,3 +64,4 @@ The initial suite covers:
 - SSH exec command and exit code propagation
 - legacy SCP upload and download through `kube-ssh-helper scp`
 - SFTP batch upload and download through `kube-ssh-helper sftp`
+- X11 request, channel open, and bidirectional data through `x11_forward`

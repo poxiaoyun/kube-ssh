@@ -29,6 +29,7 @@ const (
 	CapabilityLocalForward  Capability = "local_forward"
 	CapabilityRemoteForward Capability = "remote_forward"
 	CapabilityAgentForward  Capability = "agent_forward"
+	CapabilityX11Forward    Capability = "x11_forward"
 	CapabilitySSHExtension  Capability = "ssh_extension"
 )
 
@@ -36,7 +37,7 @@ const (
 func ParseCapability(value string) (Capability, error) {
 	capability := Capability(value)
 	switch capability {
-	case CapabilityShell, CapabilityExec, CapabilitySCP, CapabilitySFTP, CapabilityLocalForward, CapabilityRemoteForward, CapabilityAgentForward, CapabilitySSHExtension:
+	case CapabilityShell, CapabilityExec, CapabilitySCP, CapabilitySFTP, CapabilityLocalForward, CapabilityRemoteForward, CapabilityAgentForward, CapabilityX11Forward, CapabilitySSHExtension:
 		return capability, nil
 	default:
 		return "", fmt.Errorf("unknown capability %q", value)

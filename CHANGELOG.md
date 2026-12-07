@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Add opt-in Pod X11 forwarding through `x11_forward` and `kube-ssh-helper`.
+  External Access continues to use `ssh_extension` for upstream X11.
+
 ### Changed
 
 - Replace mutual TLS node authentication with selectable `kubernetes`,
