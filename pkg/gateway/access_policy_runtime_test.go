@@ -88,7 +88,6 @@ func startEnvtestAccessPolicyRuntimeForGateway(namespace, gatewayClassName strin
 	GinkgoHelper()
 
 	opts := NewDefaultOptions()
-	opts.AccessPolicy.Enabled = true
 	opts.AccessPolicy.Namespace = namespace
 	opts.GatewayClassName = gatewayClassName
 	opts.AdvertiseAddresses = append([]string(nil), advertiseAddresses...)

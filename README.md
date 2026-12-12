@@ -462,10 +462,11 @@ Each status endpoint contains the advertised concrete address or Node-address
 template and the Access target base `username`. Append `~pod` or
 `~pod.container` when an explicit Pod is needed.
 
-> The SSH username first identifies the target Access. User identity is then
-> derived from a matching public key or password token in that Access. The same
-> credential material may therefore be reused by different Access objects, but
-> it must not map to multiple credential identities within one Access.
+> The SSH username first identifies the target Access. User identity then comes
+> from a matching public key or password token in that Access, or from the
+> gateway's static/webhook identity providers. The same credential material may
+> therefore be reused by different Access objects, but it must not map to
+> multiple credential identities within one Access.
 >
 > Public key authentication is recommended. Password authentication treats the
 > password as an opaque bearer token and is not recommended.
@@ -474,13 +475,16 @@ The gateway enables both `publickey` and `password` SSH methods by default.
 Use `--authentication-method=publickey` (or `AUTHENTICATION_METHOD=publickey`)
 to allow only public key authentication and prevent password fallback. Repeat
 the flag to enable multiple methods; the environment variable takes a
-space-separated list. For an Access login, the gateway advertises the intersection
-of this list and the credential types configured in that Access's `credentials`,
-including Secret references. An Access with only public keys never advertises
-password authentication, even when the gateway enables both. An empty
-intersection rejects the connection. Direct Pod logins retain the gateway's
-static/webhook providers. Empty or unsupported gateway method lists are rejected
-at startup. A failed public key does not prevent trying another key.
+space-separated list. The `none` probe offers the same configured methods for
+every SSH username, regardless of which credential types an Access declares, so
+it cannot be used to probe for Access names or credential types. Empty or
+unsupported gateway method lists are rejected at startup. A failed public key
+does not prevent trying another key.
+
+After the client sends a credential, the gateway locates the Access named by
+the username and verifies the credential only for an existing Access. A
+username that names no Access fails as a generic authentication error, not as a
+target-resolution error.
 
 Clients first send `none` to discover authentication methods. The gateway uses
 x/crypto's `NoClientAuthCallback` and `PartialSuccessError.Next` to select the
@@ -490,17 +494,9 @@ success before performing real authentication. Clients that skip the initial
 target setup follows signature verification, and connection success is recorded
 only after the handshake completes.
 
-Static or webhook authentication can also target a Pod directly:
-
-```bash
-ssh default.nginx@<kube-ssh-host>
-ssh default.nginx.app@<kube-ssh-host>
-```
-
-The direct Pod username formats are:
-
-- `namespace.pod`
-- `namespace.pod.container`
+The locator must name an Access before any provider verifies a credential;
+every target comes from an Access. Static and webhook providers supply identity
+for that Access but do not add their own target source.
 
 Webhook HTTP authentication and TLS settings follow client-go: bearer token and
 basic authentication are mutually exclusive, and an explicit `caFile` replaces
@@ -533,6 +529,10 @@ account. The upstream `sshd` owns the operating-system login and permissions;
 the inbound credential identity does not select that account.
 
 ## Access Policy
+
+`spec.credentials` is optional. An Access without credentials can still be
+targeted by static, webhook, or anonymous identities; those identities use the
+gateway default capabilities plus the Access container constraints.
 
 Credentials may be declared inline:
 

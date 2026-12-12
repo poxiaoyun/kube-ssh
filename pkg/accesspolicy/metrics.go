@@ -88,9 +88,6 @@ func authResult(err error) string {
 
 func resolveResult(err error) string {
 	if err != nil {
-		if errors.Is(err, target.ErrNotProvided) {
-			return metrics.ResultNotProvided
-		}
 		return metrics.ResultError
 	}
 	return metrics.ResultSuccess

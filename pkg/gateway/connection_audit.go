@@ -6,6 +6,7 @@ import (
 
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
+	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
 // connectionAuditState carries correlation data across callbacks belonging to
@@ -48,13 +49,13 @@ func (s *gateway) connectionEvent(ctx *connectionState, eventType string) audit.
 	event.Correlation.ConnectionID = ctx.audit.id
 	if result := snapshot.authenticated; result != nil {
 		event.Actor = auditActor(result.info, result.fingerprint)
-		event.Access = auditAccess(result.info)
+		event.Access = auditAccess(result.info, result.target.Access)
 		event.Target = auditTarget(result.target)
 	}
 	return event
 }
 
-func (s *gateway) recordAuthentication(ctx *connectionState, method, fingerprint, result string, info *authn.AuthenticateInfo, err error) {
+func (s *gateway) recordAuthentication(ctx *connectionState, method, fingerprint, result string, info *authn.AuthenticateInfo, access *target.Access, err error) {
 	event := s.connectionEvent(ctx, "authentication.result")
 	event.Outcome = &audit.Outcome{Result: result}
 	if err != nil {
@@ -62,7 +63,7 @@ func (s *gateway) recordAuthentication(ctx *connectionState, method, fingerprint
 	}
 	if info != nil {
 		event.Actor = auditActor(*info, fingerprint)
-		event.Access = auditAccess(*info)
+		event.Access = auditAccess(*info, access)
 	}
 	if event.Actor == nil {
 		event.Actor = &audit.Actor{AuthenticationMethod: method, PublicKeyFingerprint: fingerprint}

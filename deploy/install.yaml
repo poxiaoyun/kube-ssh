@@ -864,8 +864,6 @@ spec:
               value: ":8080"
             - name: MANAGED_TRANSPORT
               value: "apiserver"
-            - name: ACCESS_POLICY_ENABLED
-              value: "true"
             - name: AUTHORIZATION_ALLOW_ALL
               value: "false"
             - name: AUTHORIZATION_KUBERNETES_SAR

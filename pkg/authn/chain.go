@@ -8,6 +8,10 @@ import (
 )
 
 // Chain tries authenticators in order and returns the first successful identity.
+// An authenticator that does not handle the credential returns ErrNotProvided and
+// the chain continues; any other error rejects the attempt. The gateway orders
+// the chain as static public keys, static passwords, Access credentials, the
+// external webhook, then anonymous.
 type Chain struct {
 	authenticators []SSHAuthenticator
 }

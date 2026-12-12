@@ -25,6 +25,7 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
 	"xiaoshiai.cn/kube-ssh/pkg/podtarget"
+	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
 func TestTransportSendsNodeAuthentication(t *testing.T) {
@@ -79,7 +80,7 @@ func TestTransportSendsNodeAuthentication(t *testing.T) {
 		Spec:       corev1.PodSpec{NodeName: "node-a"},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning, HostIP: "127.0.0.1"},
 	}
-	target := podtarget.Bind(pod, "app")
+	target := podtarget.Bind(target.Access{Namespace: "default", Name: "access"}, pod, "app")
 
 	authentications := []struct {
 		name string
@@ -115,7 +116,7 @@ func TestTransportSendsNodeAuthentication(t *testing.T) {
 				case "helper":
 					_, err = transport.ExecHelper(ctx, backend.HelperExecRequest{StreamRequest: backend.StreamRequest{Target: target}, Capability: "conn"})
 				case "portforward":
-					_, err = transport.PortForward(ctx, backend.PodPortForwardRequest{Target: target, Port: 8080})
+					_, err = transport.PortForward(ctx, backend.PortForwardRequest{Target: target, Port: 8080})
 				}
 				if err == nil || !strings.Contains(err.Error(), "authenticated node request") {
 					t.Fatalf("request did not reach the node handler: %v", err)

@@ -5,6 +5,7 @@ import (
 
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/extension"
+	"xiaoshiai.cn/kube-ssh/pkg/podssh"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	webhookclient "xiaoshiai.cn/kube-ssh/pkg/webhook"
@@ -52,6 +53,9 @@ type ExtensionOptions struct {
 	// MaxOutboundStreams bounds concurrently active extension-initiated
 	// channels on one SSH connection.
 	MaxOutboundStreams int `json:"maxOutboundStreams,omitempty"`
+	// ListenerStopTimeout bounds the wait for a stop acknowledgement.
+	// Nonpositive values use the default.
+	ListenerStopTimeout time.Duration `json:"listenerStopTimeout,omitempty"`
 	// GracePeriod is the interval between SIGTERM and SIGKILL for an extension
 	// process group.
 	GracePeriod time.Duration `json:"gracePeriod,omitempty"`
@@ -90,9 +94,9 @@ type PolicyRuleOptions struct {
 	MaxDuration              time.Duration `json:"maxDuration,omitempty"`
 }
 
-// AccessPolicyOptions configures Access CRD authentication and authorization.
+// AccessPolicyOptions configures the Access CRD watch. Access is the gateway's
+// only target source, so these options are always in effect.
 type AccessPolicyOptions struct {
-	Enabled   bool   `json:"enabled,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
 }
 
@@ -156,10 +160,11 @@ func NewDefaultOptions() *Options {
 			Webhook: webhookclient.Options{Timeout: webhookclient.DefaultTimeout},
 		},
 		Extension: ExtensionOptions{
-			ExtensionRoots:     extension.DefaultExtensionRoots(),
-			EnvOverrides:       []string{"DISPLAY", "XAUTHORITY"},
-			MaxOutboundStreams: 64,
-			GracePeriod:        5 * time.Second,
+			ExtensionRoots:      extension.DefaultExtensionRoots(),
+			EnvOverrides:        []string{"DISPLAY", "XAUTHORITY"},
+			MaxOutboundStreams:  64,
+			ListenerStopTimeout: podssh.DefaultListenerStopTimeout,
+			GracePeriod:         5 * time.Second,
 		},
 		Authorization: AuthorizationOptions{
 			AllowAll: true,

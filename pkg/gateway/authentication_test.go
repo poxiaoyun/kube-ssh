@@ -27,13 +27,12 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
 )
 
-func TestSSHAccessAuthenticationMethods(t *testing.T) {
+func TestSSHAuthenticationOffersGlobalMethods(t *testing.T) {
 	key := string(cryptossh.MarshalAuthorizedKey(authenticationTestSigner(t).PublicKey()))
 	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
 	for name, credentials := range map[string][]sshv1.AccessCredential{
 		"keys":      {{PublicKeys: []string{key}}},
 		"passwords": {{Passwords: []string{"secret"}}},
-		"both":      {{PublicKeys: []string{key}}, {Passwords: []string{"secret"}}},
 		"empty":     {},
 	} {
 		if err := indexer.Add(&sshv1.Access{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}, Spec: sshv1.AccessSpec{Credentials: credentials}}); err != nil {
@@ -45,20 +44,12 @@ func TestSSHAccessAuthenticationMethods(t *testing.T) {
 		opts := NewDefaultOptions()
 		opts.Authentication.Methods = gatewayMethods
 		addr := startAuthenticationTestServer(t, opts, authn.NewChain(), store)
-		for user, accessMethods := range map[string][]string{
-			"default.keys":               {"publickey"},
-			"default.keys~pod.container": {"publickey"},
-			"default.keys.container":     {"publickey"},
-			"default.passwords":          {"password"},
-			"default.both":               {"publickey", "password"},
-			"default.empty":              {},
-		} {
-			var want, attempted []string
-			for _, method := range accessMethods {
-				if gatewayMethods == nil || reflect.DeepEqual(gatewayMethods, []string{method}) {
-					want = append(want, method)
-				}
-			}
+		want := gatewayMethods
+		if want == nil {
+			want = []string{"publickey", "password"}
+		}
+		for _, user := range []string{"default.keys", "default.passwords", "default.empty", "default.missing"} {
+			var attempted []string
 			client, err := connectAuthenticationTestClient(t, addr, []cryptossh.AuthMethod{
 				cryptossh.PublicKeysCallback(func() ([]cryptossh.Signer, error) {
 					attempted = append(attempted, "publickey")
@@ -71,7 +62,7 @@ func TestSSHAccessAuthenticationMethods(t *testing.T) {
 			}, user)
 			if err == nil {
 				client.Close()
-				t.Fatal("unmatched credentials authenticated")
+				t.Fatalf("unmatched credentials authenticated for %q", user)
 			}
 			if !reflect.DeepEqual(attempted, want) {
 				t.Errorf("gateway %v, user %s: attempted %v, want %v; %v", gatewayMethods, user, attempted, want, err)
@@ -154,6 +145,27 @@ func TestSSHAuthenticationPasswordFallback(t *testing.T) {
 	client.Close()
 }
 
+// A credential is only evaluated after the username names an Access. A valid
+// static credential for an unknown Access must be indistinguishable from a bad
+// credential.
+func TestSSHAuthenticationRequiresAccessLocator(t *testing.T) {
+	authenticator, err := authn.NewStaticPasswordAuthenticator([]authn.PasswordEntry{{Subject: "alice", Password: "secret"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := startAuthenticationTestServer(t, NewDefaultOptions(), authenticator)
+
+	if client, err := connectAuthenticationTestClient(t, addr, []cryptossh.AuthMethod{cryptossh.Password("secret")}, "default.missing"); err == nil {
+		client.Close()
+		t.Fatal("valid static credential authenticated for an unknown Access")
+	}
+	client, err := connectAuthenticationTestClient(t, addr, []cryptossh.AuthMethod{cryptossh.Password("secret")}, "default.nginx")
+	if err != nil {
+		t.Fatalf("valid static credential for an existing Access failed: %v", err)
+	}
+	client.Close()
+}
+
 func TestSSHAuthenticationInvalidMethods(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -198,7 +210,7 @@ func authenticationTestSigner(t *testing.T) cryptossh.Signer {
 
 func startAuthenticationTestServer(t *testing.T, opts *Options, authenticator authn.SSHAuthenticator, stores ...accesspolicy.AccessGetter) string {
 	t.Helper()
-	var store accesspolicy.AccessGetter
+	var store accesspolicy.AccessGetter = testAccessGetter()
 	if len(stores) > 0 {
 		store = stores[0]
 	}
@@ -236,7 +248,7 @@ func TestSSHKeyProbeDoesNotAuthenticate(t *testing.T) {
 	recorder := &eventRecorder{}
 	addr := startAuthenticationTestGateway(t, NewDefaultOptions(), Dependencies{
 		Authenticator: authenticator, Authorizer: authz.AllowAll{}, Resolver: resolver,
-		PodBackend: benchmarkBackend{}, AuditRecorder: recorder,
+		AccessPolicy: testAccessGetter(), PodBackend: benchmarkBackend{}, AuditRecorder: recorder,
 	})
 	client, err := connectAuthenticationTestClient(t, addr, []cryptossh.AuthMethod{cryptossh.PublicKeys(unsignedTestKey{valid.PublicKey()})})
 	if err == nil {
@@ -336,10 +348,14 @@ func TestOpenSSHAccessPublicKeyAuthentication(t *testing.T) {
 		if (err == nil) != (identity == keyFile) {
 			t.Fatalf("OpenSSH error=%v, output=%s", err, output)
 		}
-		if !strings.Contains(string(output), "Authentications that can continue: publickey") || strings.Contains(string(output), "Authentications that can continue: password") || strings.Contains(string(output), "publickey,password") {
+		if !strings.Contains(string(output), "Authentications that can continue:") ||
+			!strings.Contains(string(output), "publickey") ||
+			!strings.Contains(string(output), "password") {
 			t.Fatalf("unexpected OpenSSH authentication methods: %s", output)
 		}
-		if identity != keyFile && !strings.Contains(string(output), "Permission denied (publickey)") {
+		if identity != keyFile &&
+			!strings.Contains(string(output), "Permission denied (password,publickey)") &&
+			!strings.Contains(string(output), "Permission denied (publickey,password)") {
 			t.Fatalf("unexpected rejection: %s", output)
 		}
 	}

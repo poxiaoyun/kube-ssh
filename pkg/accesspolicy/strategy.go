@@ -344,7 +344,7 @@ func accessAffinityKey(access *sshv1.Access, req target.ResolveInput) string {
 	case sshv1.AccessSessionAffinityTypeUser:
 		value = req.UserName
 	case sshv1.AccessSessionAffinityTypeCredential:
-		value = GetExtra(req.AuthExtra, ExtraCredentialUser)
+		value = req.UserName
 	case sshv1.AccessSessionAffinityTypeSourceIP:
 		value = req.SourceIP
 	case sshv1.AccessSessionAffinityTypeSSHUser, "":

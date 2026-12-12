@@ -2,6 +2,8 @@
 package metrics
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"time"
 )
@@ -125,6 +127,20 @@ const (
 	ResultNotProvided = "not_provided"
 	ResultUnknown     = "unknown"
 )
+
+// Result classifies a finished operation from its process status and error.
+func Result(exitCode int, err error) string {
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return ResultCanceled
+		}
+		return ResultError
+	}
+	if exitCode != 0 {
+		return ResultNonzeroExit
+	}
+	return ResultSuccess
+}
 
 const (
 	CredentialPassword  = "password"

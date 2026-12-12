@@ -25,14 +25,6 @@ func TestWebhookAuthenticatorPassword(t *testing.T) {
 				Authenticated: true,
 				User:          UserInfo{Name: "alice@example.com", Groups: []string{"dev"}},
 				Method:        "webhook-password",
-				TargetHints: []WebhookTargetHint{{
-					Kind: "kube",
-					Options: []WebhookTargetHintOption{
-						{Key: "namespaces", Value: "default"},
-						{Key: "pods", Value: "nginx"},
-					},
-					Extra: map[string][]string{"aliases": {"dev-nginx"}},
-				}},
 			})
 	}))
 	defer server.Close()
@@ -50,12 +42,6 @@ func TestWebhookAuthenticatorPassword(t *testing.T) {
 	}
 	if info.User.Name != "alice@example.com" || info.Method != "webhook-password" {
 		t.Fatalf("info = %#v", info)
-	}
-	if len(info.TargetHints) != 1 {
-		t.Fatalf("target hints = %#v", info.TargetHints)
-	}
-	if len(info.TargetHints[0].Aliases) != 1 || info.TargetHints[0].Aliases[0] != "dev-nginx" {
-		t.Fatalf("target hint aliases = %#v", info.TargetHints[0].Aliases)
 	}
 }
 
@@ -117,5 +103,19 @@ func TestWebhookAuthenticatorRejects(t *testing.T) {
 	}
 	if _, err := authenticator.AuthenticateBasic(context.Background(), "default.nginx", "bad"); err == nil {
 		t.Fatal("AuthenticateBasic() error = nil, want error")
+	}
+}
+
+func TestWebhookMethodCannotClaimGatewayMethods(t *testing.T) {
+	for _, value := range []string{"password", "publickey", "access-password", "access-publickey", "anonymous"} {
+		if _, err := webhookMethod(value); err == nil {
+			t.Errorf("webhookMethod(%q) error = nil, want reserved method error", value)
+		}
+	}
+	for value, want := range map[string]Method{"": MethodWebhook, "webhook": MethodWebhook, "webhook-password": Method("webhook-password")} {
+		got, err := webhookMethod(value)
+		if err != nil || got != want {
+			t.Errorf("webhookMethod(%q) = %q, %v, want %q", value, got, err, want)
+		}
 	}
 }

@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,10 +23,12 @@ import (
 
 func TestAuthorizeOperationAllow(t *testing.T) {
 	ctx := newTestSSHContext()
+	tgt := targetFixturePtr()
+	tgt.Access = &target.Access{Namespace: "default", Name: "notebook"}
 	sc := &operationContext{
 		ctx:    ctx,
-		info:   authn.AuthenticateInfo{User: authn.UserInfo{Name: "alice"}, Method: "crd-password", Extra: map[string][]string{"access": {"default/notebook"}}},
-		target: targetFixturePtr(),
+		info:   authn.AuthenticateInfo{User: authn.UserInfo{Name: "alice"}, Method: authn.MethodAccessPassword, AccessCredential: "alice"},
+		target: tgt,
 		audit:  audit.Event{Fields: map[string]string{}},
 	}
 	spec := operationSpec{
@@ -41,11 +45,11 @@ func TestAuthorizeOperationAllow(t *testing.T) {
 			if req.User.Name != "alice" {
 				t.Fatalf("user = %q, want alice", req.User.Name)
 			}
-			if req.AuthMethod != "crd-password" {
-				t.Fatalf("auth method = %q, want crd-password", req.AuthMethod)
+			if req.Method != authn.MethodAccessPassword {
+				t.Fatalf("auth method = %q, want access-password", req.Method)
 			}
-			if len(req.AuthExtra["access"]) != 1 || req.AuthExtra["access"][0] != "default/notebook" {
-				t.Fatalf("auth extra = %#v", req.AuthExtra)
+			if req.Access == nil || req.Access.Namespace != "default" || req.Access.Name != "notebook" {
+				t.Fatalf("access = %#v", req.Access)
 			}
 			if req.Attributes.Action != string(authz.CapabilityExec) {
 				t.Fatalf("action = %q, want exec", req.Attributes.Action)
@@ -154,6 +158,9 @@ func TestForwardOperationSpecs(t *testing.T) {
 	if !reflect.DeepEqual(direct.attrs.Extra["destination_host"], []string{"redis.default.svc"}) {
 		t.Fatalf("direct destination extra = %#v", direct.attrs.Extra)
 	}
+	if !slices.Contains(direct.attrs.Resources, authz.AttributeResource{Resource: "accesses", Name: "nginx"}) {
+		t.Fatalf("direct resources = %#v, want accesses/nginx", direct.attrs.Resources)
+	}
 	if direct.auditFields["origin_port"] != "51111" {
 		t.Fatalf("direct audit origin_port = %q", direct.auditFields["origin_port"])
 	}
@@ -182,23 +189,14 @@ func TestAcceptAuthenticatedResolvesTargetWithIdentity(t *testing.T) {
 	ctx.policyConn = newSessionPolicyConn(benchmarkConn{}, effectiveSessionPolicy{})
 	defer ctx.policyConn.Close()
 	resolver := &captureResolver{target: targetFixturePtr()}
-	s := &gateway{metrics: metrics.NopRecorder{}, opts: NewDefaultOptions(), resolver: resolver, podBackend: testBackend{}, audit: audit.NopRecorder{}}
+	s := &gateway{metrics: metrics.NopRecorder{}, opts: NewDefaultOptions(), resolver: resolver, accessPolicy: testAccessGetter(), podBackend: testBackend{}, audit: audit.NopRecorder{}}
 	info := &authn.AuthenticateInfo{
-		User:   authn.UserInfo{Name: "alice", Groups: []string{"dev"}},
-		Method: "publickey",
-		Extra:  map[string][]string{"access": {"default/notebook"}},
-		TargetHints: []target.Hint{
-			{
-				Kind: "kube",
-				Options: []target.Option{
-					{Key: "namespaces", Value: "default"},
-					{Key: "pods", Value: "nginx"},
-				},
-			},
-		},
+		User:             authn.UserInfo{Name: "alice", Groups: []string{"dev"}},
+		Method:           authn.MethodPublicKey,
+		AccessCredential: "alice",
 	}
 
-	if !s.acceptAuthenticated(ctx, info, "SHA256:test", metrics.CredentialPublicKey) {
+	if !s.acceptAuthenticated(ctx, info, targetFixturePtr().Access, "SHA256:test", metrics.CredentialPublicKey) {
 		t.Fatal("acceptAuthenticated() = false, want true")
 	}
 	if resolver.request.SSHUser != "default.nginx.app" {
@@ -206,15 +204,6 @@ func TestAcceptAuthenticatedResolvesTargetWithIdentity(t *testing.T) {
 	}
 	if resolver.request.UserName != "alice" {
 		t.Fatalf("resolver user = %q, want alice", resolver.request.UserName)
-	}
-	if len(resolver.request.AuthExtra["access"]) != 1 || resolver.request.AuthExtra["access"][0] != "default/notebook" {
-		t.Fatalf("resolver auth extra = %#v", resolver.request.AuthExtra)
-	}
-	if len(resolver.request.Hints) != 1 {
-		t.Fatalf("resolver target hints = %#v, want one hint", resolver.request.Hints)
-	}
-	if resolver.request.Hints[0].Kind != "kube" {
-		t.Fatalf("resolver target hint kind = %q, want kube", resolver.request.Hints[0].Kind)
 	}
 	if result := ctx.snapshot().authenticated; result == nil || result.info.User.Name != info.User.Name || result.target == nil {
 		t.Fatalf("authenticated connection not published: %+v", result)
@@ -244,12 +233,7 @@ func TestResolveSessionPolicyAppliesAccessPolicy(t *testing.T) {
 		opts:         opts,
 		accessPolicy: fakeAccessPolicyGetter{access: access},
 	}
-	extra := map[string][]string{
-		accesspolicy.ExtraAccessNamespace: {"default"},
-		accesspolicy.ExtraAccessName:      {"notebook"},
-	}
-
-	policy, err := s.resolveSessionPolicy(ctx, "default.notebook", extra)
+	policy, err := s.resolveSessionPolicy(ctx, &target.Access{Namespace: "default", Name: "notebook"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +254,7 @@ func TestResolveSessionPolicyUsesSSHUserAccess(t *testing.T) {
 	ctx := newTestSSHContext()
 	opts := NewDefaultOptions()
 	access := &sshv1.Access{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nginx.app"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nginx"},
 		Spec: sshv1.AccessSpec{
 			Session: &sshv1.SessionPolicy{
 				DefaultShell: "/bin/zsh",
@@ -284,7 +268,7 @@ func TestResolveSessionPolicyUsesSSHUserAccess(t *testing.T) {
 		accessPolicy: fakeAccessPolicyGetter{access: access},
 	}
 
-	policy, err := s.resolveSessionPolicy(ctx, "default.nginx.app", nil)
+	policy, err := s.resolveSessionPolicy(ctx, &target.Access{Namespace: "default", Name: "nginx"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,12 +282,14 @@ func TestResolveSessionPolicyUsesSSHUserAccess(t *testing.T) {
 
 func targetFixturePtr() *target.Target {
 	return &target.Target{
-		Kind: target.KindPod,
+		Kind:   target.KindPod,
+		Access: &target.Access{Namespace: "default", Name: "nginx"},
 		Options: []target.Option{
 			{Key: "namespaces", Value: "default"},
 			{Key: "pods", Value: "nginx"},
 			{Key: "containers", Value: "app"},
 		},
+		Pod: &target.PodBinding{Namespace: "default", Pod: "nginx", Container: "app"},
 	}
 }
 
@@ -330,9 +316,13 @@ func (g fakeAccessPolicyGetter) Get(_ context.Context, namespace, name string) (
 		return nil, g.err
 	}
 	if g.access == nil || g.access.Namespace != namespace || g.access.Name != name {
-		return nil, errors.New("not found")
+		return nil, fmt.Errorf("%w: %s/%s", accesspolicy.ErrAccessNotFound, namespace, name)
 	}
 	return g.access, nil
+}
+
+func testAccessGetter() fakeAccessPolicyGetter {
+	return fakeAccessPolicyGetter{access: &sshv1.Access{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nginx"}}}
 }
 
 func newTestSSHContext() *connectionState {

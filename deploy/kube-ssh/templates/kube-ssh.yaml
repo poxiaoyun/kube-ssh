@@ -160,8 +160,6 @@ spec:
               value: /etc/kube-ssh/node-auth/private.pem
             {{- end }}
             {{- end }}
-            - name: ACCESS_POLICY_ENABLED
-              value: "true"
             - name: AUTHORIZATION_ALLOW_ALL
               value: "false"
             - name: AUTHORIZATION_KUBERNETES_SAR

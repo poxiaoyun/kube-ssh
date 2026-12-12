@@ -4,7 +4,6 @@ package backend
 import (
 	"context"
 	"io"
-	"time"
 
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
@@ -43,15 +42,8 @@ type ExecRequest struct {
 	TerminalSizeQueue TerminalSizeQueue
 }
 
-// PortForwardRequest describes one direct-tcpip connection to a target port.
+// PortForwardRequest identifies one port in a target Pod network namespace.
 type PortForwardRequest struct {
-	Target *target.Target
-	Host   string
-	Port   uint32
-}
-
-// PodPortForwardRequest identifies one port in a target Pod network namespace.
-type PodPortForwardRequest struct {
 	Target *target.Target
 	Port   uint32
 }
@@ -72,67 +64,13 @@ type HelperExecRequest struct {
 	Command    []string
 }
 
-// ExtensionRequest describes one container extension process. ExtensionRoots is
-// the resolved search order owned by gateway configuration; an empty list uses
-// the helper defaults.
-type ExtensionRequest struct {
-	Target         *target.Target
-	Kind           string
-	Name           string
-	ExtensionRoots []string
-	GracePeriod    time.Duration
-}
-
-// ExtensionProcess owns one running container extension and its protocol
-// stream. Stdin and Stdout carry the extension protocol; Stderr carries
-// diagnostics only and is exposed after the process ends.
-type ExtensionProcess interface {
-	// Stdin writes the extension protocol to the process.
-	Stdin() io.WriteCloser
-	// Stdout reads the extension protocol from the process.
-	Stdout() io.ReadCloser
-	// Stderr returns the diagnostics collected so far.
-	Stderr() string
-	// Wait blocks until the process ends and reports its terminal error.
-	Wait() error
-	// Close releases the process and its transport. It is idempotent.
-	Close() error
-}
-
 // Backend executes operations against already-resolved targets.
 type Backend interface {
 	// Exec runs one command or shell in the target container.
 	Exec(ctx context.Context, req ExecRequest) (int, error)
-
 	// PortForward opens a direct-tcpip stream from the target network context.
 	PortForward(ctx context.Context, req PortForwardRequest) (ioproxy.HalfCloser, error)
-	// Extension starts one container extension entry and returns its stdio
-	// transport. The caller owns the returned process.
-	Extension(ctx context.Context, req ExtensionRequest) (ExtensionProcess, error)
-}
-
-// Transport supplies the execution primitives used by Executor.
-type Transport interface {
-	// Exec runs a command in the target container.
-	Exec(ctx context.Context, req ExecRequest) (int, error)
-	// ExecHelper prepares a compatible helper and runs one helper command.
+	// ExecHelper runs one compatible helper command with the supplied stdio.
+	// A process exit returns its status; transport failures return an error.
 	ExecHelper(ctx context.Context, req HelperExecRequest) (int, error)
-
-	// PortForward opens a stream to one port in the target Pod network namespace.
-	PortForward(ctx context.Context, req PodPortForwardRequest) (ioproxy.HalfCloser, error)
-}
-
-// Executor implements Pod SSH operations over one transport.
-type Executor struct {
-	transport Transport
-}
-
-// NewExecutor creates a Pod backend that uses transport for every operation.
-func NewExecutor(transport Transport) *Executor {
-	return &Executor{transport: transport}
-}
-
-// Exec runs a command in the target container.
-func (e *Executor) Exec(ctx context.Context, req ExecRequest) (int, error) {
-	return e.transport.Exec(ctx, req)
 }

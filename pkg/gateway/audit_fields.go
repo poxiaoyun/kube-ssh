@@ -1,9 +1,6 @@
 package gateway
 
 import (
-	"strings"
-
-	"xiaoshiai.cn/kube-ssh/pkg/accesspolicy"
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
@@ -16,7 +13,7 @@ func auditActor(info authn.AuthenticateInfo, fingerprint string) *audit.Actor {
 		Email:                info.User.Email,
 		EmailVerified:        info.User.EmailVerified,
 		Groups:               append([]string(nil), info.User.Groups...),
-		AuthenticationMethod: info.Method,
+		AuthenticationMethod: string(info.Method),
 		PublicKeyFingerprint: fingerprint,
 	}
 }
@@ -25,49 +22,47 @@ func auditTarget(tgt *target.Target) *audit.Target {
 	if tgt == nil {
 		return nil
 	}
-	return &audit.Target{
-		Kind:      tgt.Kind,
-		Path:      tgt.String(),
-		Namespace: firstTargetOption(tgt, "namespace", "namespaces"),
-		Name:      firstTargetOption(tgt, "name", "pod", "pods", "accesses"),
-		Container: firstTargetOption(tgt, "container", "containers"),
-		Endpoint:  firstTargetOption(tgt, "endpoint", "endpoints"),
+	result := &audit.Target{Kind: tgt.Kind, Path: tgt.String()}
+	switch {
+	case tgt.Pod != nil:
+		result.Namespace = tgt.Pod.Namespace
+		result.Name = tgt.Pod.Pod
+		result.Container = tgt.Pod.Container
+	case tgt.External != nil:
+		if tgt.Access != nil {
+			result.Namespace = tgt.Access.Namespace
+		}
+		result.Name = tgt.External.Endpoint
+		result.Endpoint = tgt.External.Endpoint
+	default:
+		result.Namespace = tgt.Option("namespaces")
+		result.Name = tgt.Option("pods")
+		result.Container = tgt.Option("containers")
+		result.Endpoint = tgt.Option("endpoints")
 	}
+	return result
 }
 
-func auditAccess(info authn.AuthenticateInfo) *audit.AccessBinding {
-	namespace := firstExtraValue(info.Extra, accesspolicy.ExtraAccessNamespace)
-	name := firstExtraValue(info.Extra, accesspolicy.ExtraAccessName)
-	if namespace == "" && name == "" {
-		values := info.Extra["access"]
-		if len(values) > 0 {
-			namespace, name, _ = strings.Cut(values[0], "/")
-		}
-	}
-	if namespace == "" || name == "" {
+func auditAccess(info authn.AuthenticateInfo, access *target.Access) *audit.AccessBinding {
+	if access == nil || access.Namespace == "" || access.Name == "" {
 		return nil
 	}
-	credentialUsername := firstExtraValue(info.Extra, accesspolicy.ExtraCredentialUser)
-	if credentialUsername == "" {
-		credentialUsername = info.User.Name
+	binding := &audit.AccessBinding{Namespace: access.Namespace, Name: access.Name}
+	if info.AccessCredential != "" {
+		binding.CredentialUsername = info.AccessCredential
+		binding.CredentialType = credentialType(info.Method)
 	}
-	credentialType := firstExtraValue(info.Extra, accesspolicy.ExtraCredentialType)
-	if credentialType == "" {
-		credentialType = info.Method
-	}
-	return &audit.AccessBinding{
-		Namespace:          namespace,
-		Name:               name,
-		CredentialUsername: credentialUsername,
-		CredentialType:     credentialType,
-	}
+	return binding
 }
 
-func firstTargetOption(tgt *target.Target, keys ...string) string {
-	for _, key := range keys {
-		if value := tgt.Option(key); value != "" {
-			return value
-		}
+// credentialType reports the credential kind behind an authentication method.
+func credentialType(method authn.Method) string {
+	switch method {
+	case authn.MethodAccessPassword:
+		return "password"
+	case authn.MethodAccessPublicKey:
+		return "publickey"
+	default:
+		return string(method)
 	}
-	return ""
 }

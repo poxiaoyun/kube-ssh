@@ -8,7 +8,13 @@ projection. Each adapter implements the corresponding `authn`, `target`, or
 
 A selected target is tied to the resolver context for connection-lifetime
 accounting. Pod targets are bound to the selected live Pod identity exactly
-once; an outer binding resolver only binds logical targets from other resolver
-sources. Target values do not own selection-release callbacks.
+once and carry the Access that produced them. Target values do not own
+selection-release callbacks.
+
+The resolver is the only target source. The gateway locates the Access from the
+SSH username before any credential is verified; an SSH username that names no
+Access is a generic authentication failure. Access credentials are optional:
+when an Access declares none, static, webhook, or anonymous identities can still
+target it under the gateway defaults and the Access container constraints.
 
 The module does not implement SSH protocol state or Pod SSH transport behavior.

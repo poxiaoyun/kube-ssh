@@ -13,10 +13,7 @@ import (
 func TestAccessCRDAuthentication(t *testing.T) {
 	signer, authorizedKey := newTestSigner(t)
 	f := NewFrameworkWithOptions(t, FrameworkOptions{
-		GatewayArgs: []string{
-			"--access-policy-enabled",
-			"--authorization-allow-all",
-		},
+		GatewayArgs: []string{"--authorization-allow-all"},
 		BeforeStart: func(f *Framework) {
 			f.InstallAccessCRD()
 			f.ApplyManifest(fmt.Sprintf(`
@@ -62,10 +59,7 @@ spec:
 func TestAccessCRDSharedPublicKeyIsScopedByTarget(t *testing.T) {
 	signer, authorizedKey := newTestSigner(t)
 	f := NewFrameworkWithOptions(t, FrameworkOptions{
-		GatewayArgs: []string{
-			"--access-policy-enabled",
-			"--authorization-allow-all",
-		},
+		GatewayArgs: []string{"--authorization-allow-all"},
 		BeforeStart: func(f *Framework) {
 			f.InstallAccessCRD()
 			f.ApplyManifest(fmt.Sprintf(`
@@ -135,10 +129,7 @@ spec:
 func TestAccessExplicitStatefulSetPod(t *testing.T) {
 	signer, authorizedKey := newTestSigner(t)
 	f := NewFrameworkWithOptions(t, FrameworkOptions{
-		GatewayArgs: []string{
-			"--access-policy-enabled",
-			"--authorization-allow-all",
-		},
+		GatewayArgs: []string{"--authorization-allow-all"},
 		BeforeStart: func(f *Framework) {
 			f.InstallAccessCRD()
 			f.ApplyManifest(fmt.Sprintf(`

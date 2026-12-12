@@ -53,10 +53,10 @@ kubeSsh:
     - --policy-default-idle-timeout=15m
 ```
 
-The gateway allows `publickey` and `password` by default. Each Access further
-limits the advertised methods to its configured credential types, including
-Secret references. An Access with only public keys does not prompt for a
-password. Credentials must still match.
+The gateway allows `publickey` and `password` by default. The `none` probe
+offers the gateway-wide methods for every SSH username; Access credential types
+do not narrow the advertised list. Credential matching happens only after the
+username names an Access.
 
 When upgrading, move overrides from the former `authentication`, `authorization`,
 `policy`, `accessPolicy`, `helper`, `externalSSH` and `metrics.path` values to CLI

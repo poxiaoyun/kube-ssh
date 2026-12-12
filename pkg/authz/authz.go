@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
+	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
 // Decision is the result of an authorization check.
@@ -73,10 +74,14 @@ type Attributes struct {
 
 // Request is the complete authorization input for one SSH operation.
 type Request struct {
-	User       authn.UserInfo
-	AuthMethod string
-	AuthExtra  map[string][]string
-	Attributes Attributes
+	User   authn.UserInfo
+	Method authn.Method
+	// Access is the Access that owns the resolved target.
+	Access *target.Access
+	// AccessCredential names the Access credential entry that verified the
+	// identity, empty for other identity sources.
+	AccessCredential string
+	Attributes       Attributes
 }
 
 // Authorizer evaluates whether an authenticated user may perform one operation.

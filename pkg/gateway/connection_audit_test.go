@@ -11,7 +11,6 @@ import (
 	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
-	"xiaoshiai.cn/kube-ssh/pkg/accesspolicy"
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
@@ -58,7 +57,7 @@ func TestConnectionAuditLifecycle(t *testing.T) {
 
 	finish := server.startConnectionAudit(sshCtx)
 	info := authn.AuthenticateInfo{User: authn.UserInfo{ID: "42", Name: "alice", Groups: []string{"dev"}}, Method: "publickey"}
-	server.recordAuthentication(sshCtx, "publickey", "SHA256:test", "success", &info, nil)
+	server.recordAuthentication(sshCtx, "publickey", "SHA256:test", "success", &info, targetFixturePtr().Access, nil)
 	sshCtx.publishAuthenticated(authenticatedConnection{info: info, target: targetFixturePtr(), fingerprint: "SHA256:test"})
 	sshCtx.markEstablished()
 	finish()
@@ -76,6 +75,9 @@ func TestConnectionAuditLifecycle(t *testing.T) {
 	}
 	if authentication.Actor == nil || authentication.Actor.Name != "alice" || authentication.Actor.PublicKeyFingerprint != "SHA256:test" {
 		t.Fatalf("authentication actor = %+v", authentication.Actor)
+	}
+	if authentication.Access == nil || authentication.Access.Namespace != "default" || authentication.Access.Name != "nginx" {
+		t.Fatalf("authentication access = %+v", authentication.Access)
 	}
 	if end.Actor == nil || end.Target == nil || end.Outcome == nil || end.Outcome.Result != "success" {
 		t.Fatalf("connection end = %+v", end)
@@ -137,17 +139,13 @@ func TestOperationAuditLifecycleAndCorrelation(t *testing.T) {
 
 func TestAuditAccessUsesAccessPolicyIdentity(t *testing.T) {
 	info := authn.AuthenticateInfo{
-		User:   authn.UserInfo{Name: "alice"},
-		Method: "crd-publickey",
-		Extra: map[string][]string{
-			accesspolicy.ExtraAccessNamespace: {"default"},
-			accesspolicy.ExtraAccessName:      {"notebook"},
-			accesspolicy.ExtraCredentialUser:  {"developer"},
-			accesspolicy.ExtraCredentialType:  {"publickey"},
-		},
+		User:             authn.UserInfo{Name: "alice"},
+		Method:           authn.MethodAccessPublicKey,
+		AccessCredential: "developer",
 	}
+	tgt := &target.Target{Access: &target.Access{Namespace: "default", Name: "notebook"}}
 
-	got := auditAccess(info)
+	got := auditAccess(info, tgt.Access)
 	if got == nil || got.Namespace != "default" || got.Name != "notebook" || got.CredentialUsername != "developer" || got.CredentialType != "publickey" {
 		t.Fatalf("audit access = %+v", got)
 	}
@@ -344,6 +342,7 @@ func auditIntegrationDependencies(t *testing.T, recorder audit.Recorder, authori
 		Authenticator: authenticator,
 		Authorizer:    authorizer,
 		Resolver:      resolver,
+		AccessPolicy:  testAccessGetter(),
 		PodBackend:    execBackend,
 		AuditRecorder: recorder,
 	}

@@ -25,11 +25,17 @@ func TestMetricsBackendRecordsResults(t *testing.T) {
 	if exitCode != 23 {
 		t.Fatalf("Exec() exit code = %d, want 23", exitCode)
 	}
+	if exitCode, err := backend.ExecHelper(context.Background(), HelperExecRequest{}); exitCode != 17 || err != nil {
+		t.Fatalf("ExecHelper() = (%d, %v), want (17, nil)", exitCode, err)
+	}
 	if _, err := backend.PortForward(context.Background(), PortForwardRequest{}); err == nil {
 		t.Fatal("PortForward() error = nil, want error")
 	}
 	if got := recorder.backendResults[operationExec]; got != "nonzero_exit" {
 		t.Fatalf("exec result = %q, want nonzero_exit", got)
+	}
+	if got := recorder.backendResults[operationHelperExec]; got != "nonzero_exit" {
+		t.Fatalf("helper exec result = %q, want nonzero_exit", got)
 	}
 	if got := recorder.backendResults[operationPortForward]; got != "error" {
 		t.Fatalf("port forward result = %q, want error", got)
@@ -78,15 +84,15 @@ func (b *metricsTestBackend) Exec(context.Context, ExecRequest) (int, error) {
 	return b.execExitCode, b.execErr
 }
 
+func (b *metricsTestBackend) ExecHelper(context.Context, HelperExecRequest) (int, error) {
+	return 17, nil
+}
+
 func (b *metricsTestBackend) PortForward(context.Context, PortForwardRequest) (ioproxy.HalfCloser, error) {
 	if b.portErr != nil {
 		return nil, b.portErr
 	}
 	return nopHalfCloser{}, nil
-}
-
-func (b *metricsTestBackend) Extension(context.Context, ExtensionRequest) (ExtensionProcess, error) {
-	return nil, errors.New("unexpected Extension call")
 }
 
 type nopHalfCloser struct{}

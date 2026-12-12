@@ -22,7 +22,7 @@ func TestResolverSelectsExternalEndpoint(t *testing.T) {
 	access.Spec.Type = sshv1.AccessTypeExternal
 	access.Spec.Selector = nil
 	access.Spec.Endpoints = []sshv1.AccessEndpoint{{Name: "upstream", Address: "notebook-ssh.default.svc", Username: "jovyan"}}
-	resolver := NewResolver(NewMemoryStore(access), nil)
+	resolver := testResolver(NewMemoryStore(access), nil)
 
 	tgt, err := resolver.Resolve(context.Background(), accessResolveRequest(access))
 	if err != nil {
@@ -40,7 +40,7 @@ func TestResolverExternalEndpointLeastConnections(t *testing.T) {
 	access.Spec.Selector = nil
 	access.Spec.Strategy = &sshv1.AccessStrategy{Type: sshv1.AccessStrategyTypeLeastConnections}
 	access.Spec.Endpoints = []sshv1.AccessEndpoint{{Name: "a"}, {Name: "b"}}
-	resolver := NewResolver(NewMemoryStore(access), nil)
+	resolver := testResolver(NewMemoryStore(access), nil)
 
 	first, err := resolver.Resolve(context.Background(), accessResolveRequest(access))
 	if err != nil {
@@ -58,15 +58,14 @@ func TestResolverExternalEndpointLeastConnections(t *testing.T) {
 func TestResolverResolvesAccessToPodTarget(t *testing.T) {
 	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))
 	access.Spec.Selector = map[string]string{"app": "notebook"}
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{
 		"default": {
 			readyPod("notebook-a", map[string]string{"app": "notebook"}),
 		},
 	})
 
 	tgt, err := resolver.Resolve(context.Background(), target.ResolveInput{
-		SSHUser:   "default.notebook",
-		AuthExtra: authExtra(&CredentialMatch{Access: access, Credential: &access.Spec.Credentials[0]}, CredentialTypePassword),
+		SSHUser: "default.notebook",
 	})
 	if err != nil {
 		t.Fatalf("Resolve() error = %v", err)
@@ -82,7 +81,7 @@ func TestResolverSelectsExplicitPodAndContainer(t *testing.T) {
 	podA := readyPod("notebook-a", map[string]string{"app": "notebook"})
 	podB := readyPod("notebook-b", map[string]string{"app": "notebook"})
 	podB.Spec.Containers = append(podB.Spec.Containers, corev1.Container{Name: "sidecar"})
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{"default": {podA, podB}})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{"default": {podA, podB}})
 
 	req := accessResolveRequest(access)
 	req.SSHUser = "default.notebook~notebook-b.sidecar"
@@ -103,7 +102,7 @@ func TestResolverExplicitPodAllowsActiveUnreadyPod(t *testing.T) {
 	ready := readyPod("notebook-a", map[string]string{"app": "notebook"})
 	unready := readyPod("notebook-b", map[string]string{"app": "notebook"})
 	unready.Status.Conditions = nil
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{"default": {ready, unready}})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{"default": {ready, unready}})
 	req := accessResolveRequest(access)
 	req.SSHUser = "default.notebook~notebook-b"
 
@@ -125,7 +124,7 @@ func TestResolverExplicitPodRejectsUnavailablePods(t *testing.T) {
 	succeeded.Status.Phase = corev1.PodSucceeded
 	failed := readyPod("notebook-failed", map[string]string{"app": "notebook"})
 	failed.Status.Phase = corev1.PodFailed
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{"default": {deleting, succeeded, failed}})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{"default": {deleting, succeeded, failed}})
 
 	for _, pod := range []string{"notebook-missing", deleting.Name, succeeded.Name, failed.Name} {
 		t.Run(pod, func(t *testing.T) {
@@ -140,7 +139,7 @@ func TestResolverExplicitPodRejectsUnavailablePods(t *testing.T) {
 
 func TestResolverExplicitPodMustMatchAccessSelector(t *testing.T) {
 	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))
-	resolver := NewResolver(NewMemoryStore(access), newTestInformerPodLister(t,
+	resolver := testResolver(NewMemoryStore(access), newTestInformerPodLister(t,
 		readyPod("notebook-a", map[string]string{"app": "notebook"}),
 		readyPod("other", map[string]string{"app": "other"}),
 	))
@@ -157,7 +156,7 @@ func TestResolverExplicitPodSupportsDottedPodNames(t *testing.T) {
 	access.Spec.Containers = []string{"app", "sidecar"}
 	pod := readyPod("notebook.a", map[string]string{"app": "notebook"})
 	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "sidecar"})
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
 
 	for _, tc := range []struct {
 		user          string
@@ -183,7 +182,7 @@ func TestResolverExplicitPodSupportsDottedPodNames(t *testing.T) {
 
 func TestResolverRejectsMalformedExplicitPodLocator(t *testing.T) {
 	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{"default": {readyPod("notebook-a", map[string]string{"app": "notebook"})}})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{"default": {readyPod("notebook-a", map[string]string{"app": "notebook"})}})
 
 	for _, user := range []string{"default.notebook~", "default.notebook~notebook-a."} {
 		t.Run(user, func(t *testing.T) {
@@ -196,17 +195,11 @@ func TestResolverRejectsMalformedExplicitPodLocator(t *testing.T) {
 	}
 }
 
-func TestResolverRejectsAccessMismatch(t *testing.T) {
+func TestResolverRejectsLocatorWithoutAccess(t *testing.T) {
 	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{})
 
-	_, err := resolver.Resolve(context.Background(), target.ResolveInput{
-		SSHUser: "default.other",
-		AuthExtra: map[string][]string{
-			ExtraAccessNamespace: {"default"},
-			ExtraAccessName:      {"notebook"},
-		},
-	})
+	_, err := resolver.Resolve(context.Background(), target.ResolveInput{SSHUser: "default.other"})
 	if !apierrors.IsBadRequest(err) {
 		t.Fatalf("Resolve() error = %v, want BadRequest", err)
 	}
@@ -218,7 +211,7 @@ func TestResolverSelectsAndRestrictsContainers(t *testing.T) {
 	access.Spec.Credentials[0].Containers = []string{"app"}
 	pod := readyPod("notebook-a", map[string]string{"app": "notebook"})
 	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "debug"})
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
 
 	req := accessResolveRequest(access)
 	req.SSHUser = "default.notebook.app"
@@ -231,11 +224,21 @@ func TestResolverSelectsAndRestrictsContainers(t *testing.T) {
 	}
 
 	req.SSHUser = "default.notebook.debug"
-	if _, err := resolver.Resolve(context.Background(), req); !apierrors.IsForbidden(err) {
-		t.Fatalf("Resolve(debug) error = %v, want Forbidden", err)
+	tgt, err = resolver.Resolve(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Resolve(debug) error = %v", err)
+	}
+	if got := tgt.Option(podtarget.OptionContainers); got != "debug" {
+		t.Fatalf("container = %q, want debug", got)
 	}
 	req.SSHUser = "default.notebook~notebook-a.debug"
-	if _, err := resolver.Resolve(context.Background(), req); !apierrors.IsForbidden(err) {
+	if _, err := resolver.Resolve(context.Background(), req); err != nil {
+		t.Fatalf("Resolve(explicit pod/debug) error = %v", err)
+	}
+
+	access.Spec.Containers = []string{"app"}
+	restricted := testResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
+	if _, err := restricted.Resolve(context.Background(), req); !apierrors.IsForbidden(err) {
 		t.Fatalf("Resolve(explicit pod/debug) error = %v, want Forbidden", err)
 	}
 }
@@ -245,7 +248,7 @@ func TestResolverUsesKubernetesDefaultContainer(t *testing.T) {
 	pod := readyPod("notebook-a", map[string]string{"app": "notebook"})
 	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "sidecar"})
 	pod.Annotations = map[string]string{"kubectl.kubernetes.io/default-container": "sidecar"}
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
 
 	tgt, err := resolver.Resolve(context.Background(), accessResolveRequest(access))
 	if err != nil {
@@ -260,7 +263,7 @@ func TestResolverContainerDefaultModeRequiresAccessOverride(t *testing.T) {
 	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))
 	pod := readyPod("notebook-a", map[string]string{"app": "notebook"})
 	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "sidecar"})
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
 	req := accessResolveRequest(access)
 	req.SSHUser = "default.notebook.sidecar"
 	if _, err := resolver.Resolve(context.Background(), req); err == nil {
@@ -268,7 +271,7 @@ func TestResolverContainerDefaultModeRequiresAccessOverride(t *testing.T) {
 	}
 
 	access.Spec.Containers = []string{"sidecar"}
-	resolver = NewResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
+	resolver = testResolver(NewMemoryStore(access), fakePodLister{"default": {pod}})
 	if _, err := resolver.Resolve(context.Background(), req); err != nil {
 		t.Fatalf("Resolve(sidecar) with Access override error = %v", err)
 	}
@@ -283,7 +286,7 @@ func TestResolverRoundRobinStrategyHonorsWeights(t *testing.T) {
 			{Selector: map[string]string{"track": "green"}, Weight: 1},
 		},
 	}
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{
 		"default": {
 			readyPod("notebook-a", map[string]string{"app": "notebook", "track": "blue"}),
 			readyPod("notebook-b", map[string]string{"app": "notebook", "track": "green"}),
@@ -322,7 +325,7 @@ func TestResolverNewestAndOldestStrategies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))
 			access.Spec.Strategy = &sshv1.AccessStrategy{Type: tc.strategy}
-			resolver := NewResolver(NewMemoryStore(access), pods)
+			resolver := testResolver(NewMemoryStore(access), pods)
 
 			tgt, err := resolver.Resolve(context.Background(), accessResolveRequest(access))
 			if err != nil {
@@ -343,7 +346,7 @@ func TestResolverSessionAffinityReusesCredentialTarget(t *testing.T) {
 			Type: sshv1.AccessSessionAffinityTypeCredential,
 		},
 	}
-	resolver := NewResolver(NewMemoryStore(access), fakePodLister{
+	resolver := testResolver(NewMemoryStore(access), fakePodLister{
 		"default": {
 			readyPod("notebook-a", map[string]string{"app": "notebook"}),
 			readyPod("notebook-b", map[string]string{"app": "notebook"}),
@@ -375,7 +378,7 @@ func TestResolverExplicitPodDoesNotReadOrWriteSessionAffinity(t *testing.T) {
 		readyPod("notebook-a", map[string]string{"app": "notebook"}),
 		readyPod("notebook-b", map[string]string{"app": "notebook"}),
 	}}
-	resolver := NewResolver(NewMemoryStore(access), pods)
+	resolver := testResolver(NewMemoryStore(access), pods)
 	key := accessKey(access.Namespace, access.Name) + "\x00" + string(sshv1.AccessSessionAffinityTypeCredential) + "\x00alice"
 	entry := affinityEntry{targetKey: "default/notebook-a", expiresAt: time.Now().
 		Add(time.Hour)}
@@ -431,8 +434,16 @@ func readyPodAt(name string, labels map[string]string, created time.Time) corev1
 }
 
 func accessResolveRequest(access *sshv1.Access) target.ResolveInput {
-	return target.ResolveInput{
-		SSHUser:   access.Namespace + "." + access.Name,
-		AuthExtra: authExtra(&CredentialMatch{Access: access, Credential: &access.Spec.Credentials[0]}, CredentialTypePassword),
+	input := target.ResolveInput{SSHUser: access.Namespace + "." + access.Name}
+	if len(access.Spec.Credentials) > 0 {
+		input.UserName = access.Spec.Credentials[0].Username
 	}
+	return input
+}
+
+func testResolver(store AccessGetter, pods PodLister) *Resolver {
+	return NewResolver(store, ResolverOptions{
+		Pods:       pods,
+		Containers: ContainerPolicy{DefaultMode: "KubernetesDefault", LimitMode: "All"},
+	})
 }

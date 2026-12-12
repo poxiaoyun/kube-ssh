@@ -23,7 +23,8 @@ import (
 )
 
 // RunWithDependencies supplies the required collaborators and defaults once.
-// AccessPolicy and target-specific adapters remain optional.
+// AccessPolicy, the Authenticator, the Resolver, the Authorizer, and the audit
+// recorder are required; target-specific adapters are selected by target kind.
 type gateway struct {
 	opts         *Options
 	authn        authn.SSHAuthenticator
@@ -199,24 +200,22 @@ func shutdownHTTPServer(srv *http.Server) {
 	_ = srv.Shutdown(ctx)
 }
 
-func (s *gateway) acceptAuthenticated(ctx *connectionState, info *authn.AuthenticateInfo, publicKeyFingerprint, credential string) bool {
+func (s *gateway) acceptAuthenticated(ctx *connectionState, info *authn.AuthenticateInfo, access *target.Access, publicKeyFingerprint, credential string) bool {
 	tgt, err := s.resolver.Resolve(ctx, target.ResolveInput{
-		SSHUser:   ctx.User(),
-		UserName:  info.User.Name,
-		AuthExtra: info.Extra,
-		SourceIP:  remoteHost(ctx.RemoteAddr()),
-		Hints:     info.TargetHints,
+		SSHUser:  ctx.User(),
+		UserName: info.User.Name,
+		SourceIP: remoteHost(ctx.RemoteAddr()),
 	})
 	if err != nil {
 		event := s.connectionEvent(ctx, "target_resolution.result")
 		event.Actor = auditActor(*info, publicKeyFingerprint)
-		event.Access = auditAccess(*info)
+		event.Access = auditAccess(*info, access)
 		event.Outcome = &audit.Outcome{Result: metrics.ResultRejected, Error: err.Error()}
 		s.audit.Record(ctx, event)
 		s.metrics.
 			AuthAttempt(credential, "target_rejected")
 		slog.WarnContext(ctx, "target resolution failed",
-			"user", ctx.User(),
+			"ssh_username", ctx.User(),
 			"err", err,
 		)
 		return false
@@ -224,16 +223,16 @@ func (s *gateway) acceptAuthenticated(ctx *connectionState, info *authn.Authenti
 	targetEvent := s.connectionEvent(ctx, "target_resolution.result")
 	targetEvent.Actor = auditActor(*info, publicKeyFingerprint)
 	targetEvent.Target = auditTarget(tgt)
-	targetEvent.Access = auditAccess(*info)
+	targetEvent.Access = auditAccess(*info, tgt.Access)
 	targetEvent.Outcome = &audit.Outcome{Result: metrics.ResultSuccess}
 	s.audit.Record(ctx, targetEvent)
 
-	policy, err := s.resolveSessionPolicy(ctx, ctx.User(), info.Extra)
+	policy, err := s.resolveSessionPolicy(ctx, access)
 	if err != nil {
 		s.metrics.
 			AuthAttempt(credential, "session_policy_rejected")
 		slog.WarnContext(ctx, "session policy resolution failed",
-			"user", ctx.User(),
+			"ssh_username", ctx.User(),
 			"err", err,
 		)
 		return false
@@ -244,8 +243,7 @@ func (s *gateway) acceptAuthenticated(ctx *connectionState, info *authn.Authenti
 		s.metrics.
 			AuthAttempt(credential, "protocol_rejected")
 		slog.WarnContext(ctx, "SSH protocol selection failed",
-			"user", ctx.User(),
-			"target", tgt.String(),
+			"ssh_username", ctx.User(),
 			"err", err,
 		)
 		return false
@@ -264,7 +262,7 @@ func (s *gateway) connectionEstablished(ctx *connectionState, credential string)
 	ready.Outcome = &audit.Outcome{Result: metrics.ResultSuccess}
 	s.audit.Record(ctx, ready)
 	s.metrics.AuthAttempt(credential, metrics.ResultSuccess)
-	s.metrics.ConnectionOpened(info.Method)
+	s.metrics.ConnectionOpened(string(info.Method))
 	slog.InfoContext(ctx, "authenticated", "user", info.User.Name, "method", info.Method, "kind", tgt.Kind, "target", tgt.String(), "remote", ctx.RemoteAddr().String())
 }
 

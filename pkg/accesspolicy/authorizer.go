@@ -22,37 +22,42 @@ type CapabilityDefaults struct {
 	RemoteForwardBinds       []string
 }
 
-func NewAuthorizer(store AccessGetter, defaults ...CapabilityDefaults) *Authorizer {
-	authorizer := &Authorizer{store: store}
-	if len(defaults) > 0 {
-		authorizer.defaults = defaults[0]
-	}
-	return authorizer
+// AuthorizerOptions configures Access operation authorization.
+type AuthorizerOptions struct {
+	Defaults CapabilityDefaults
+}
+
+func NewAuthorizer(store AccessGetter, options AuthorizerOptions) *Authorizer {
+	return &Authorizer{store: store, defaults: options.Defaults}
 }
 
 func (a *Authorizer) Authorize(ctx context.Context, req authz.Request) (authz.Decision, string, error) {
-	namespace := GetExtra(req.AuthExtra, ExtraAccessNamespace)
-	name := GetExtra(req.AuthExtra, ExtraAccessName)
-	username := GetExtra(req.AuthExtra, ExtraCredentialUser)
-	if namespace == "" || name == "" || username == "" {
-		return authz.DecisionNoOpinion, "", nil
+	if req.Access == nil || req.Access.Namespace == "" || req.Access.Name == "" {
+		return authz.DecisionDeny, "target access is required", nil
 	}
 	if a == nil || a.store == nil {
 		return authz.DecisionNoOpinion, "", fmt.Errorf("access authorizer requires a store")
 	}
-	access, err := a.store.Get(ctx, namespace, name)
+	access, err := a.store.Get(ctx, req.Access.Namespace, req.Access.Name)
 	if err != nil {
-		return authz.DecisionDeny, "authenticated access no longer exists", nil
-	}
-	credential := findCredential(access, username)
-	if credential == nil {
-		return authz.DecisionDeny, "authenticated credential no longer exists", nil
+		return authz.DecisionDeny, "target access no longer exists", nil
 	}
 	container := resourceName(req.Attributes.Resources, "containers")
-	if container != "" && (!containerAllowed(access.Spec.Containers, container) || !containerAllowed(credential.Containers, container)) {
+	if container != "" && !containerAllowed(access.Spec.Containers, container) {
 		return authz.DecisionDeny, "container not allowed", nil
 	}
-	if allowed, reason := capabilityAllowed(credential.Capabilities, a.defaults, req.Attributes); !allowed {
+	capabilities := sshv1.CapabilityPolicy{}
+	if req.AccessCredential != "" {
+		credential := findCredential(access, req.AccessCredential)
+		if credential == nil {
+			return authz.DecisionDeny, "authenticated credential no longer exists", nil
+		}
+		if container != "" && !containerAllowed(credential.Containers, container) {
+			return authz.DecisionDeny, "container not allowed", nil
+		}
+		capabilities = credential.Capabilities
+	}
+	if allowed, reason := capabilityAllowed(capabilities, a.defaults, req.Attributes); !allowed {
 		return authz.DecisionDeny, reason, nil
 	}
 	return authz.DecisionAllow, "", nil

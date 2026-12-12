@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"xiaoshiai.cn/kube-ssh/extension-protocol"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
 )
 
@@ -21,17 +23,27 @@ func main() {
 	}
 
 	var err error
+	exitCode := 2
 	switch command {
 	case helper.CommandVersion:
 		err = runVersion()
 	case helper.CommandExecExtension:
 		err = helper.RunExecExtension(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+	case helper.CommandSFTP, helper.CommandSCP, helper.CommandDial:
+		exitCode = 1
+		err = helper.RunRawCommand(ctx, command, os.Args[2:], os.Stdin, os.Stdout)
+	case helper.CommandAgent, helper.CommandForward:
+		err = helper.RunListener(ctx, command, extensionprotocol.NewStdioConn(os.Stdin, os.Stdout))
 	default:
 		err = fmt.Errorf("unsupported helper command: %s", command)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		var exit interface{ ExitCode() int }
+		if errors.As(err, &exit) && exit.ExitCode() >= 0 {
+			exitCode = exit.ExitCode()
+		}
+		os.Exit(exitCode)
 	}
 }
 

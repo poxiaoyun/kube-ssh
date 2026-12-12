@@ -57,23 +57,23 @@ func NewConnector(source Source, connectTimeout time.Duration) *Connector {
 func (c *Connector) Connect(ctx context.Context, tgt *target.Target) (*Connection, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, c.connectTimeout)
 	defer cancel()
-	bound, err := parseTarget(tgt)
+	external, err := parseTarget(tgt)
 	if err != nil {
 		return nil, err
 	}
-	access, err := c.source.Get(ctx, bound.Namespace, bound.Access)
+	access, err := c.source.Get(ctx, tgt.Access.Namespace, tgt.Access.Name)
 	if err != nil {
 		return nil, fmt.Errorf("get External Access: %w", err)
 	}
-	if string(access.UID) != bound.AccessUID || access.Generation != bound.Generation {
-		return nil, apierrors.NewConflict(sshv1.Resource("accesses"), bound.Access, fmt.Errorf("external Access %s/%s changed after target resolution", bound.Namespace, bound.Access))
+	if string(access.UID) != external.AccessUID || access.Generation != external.Generation {
+		return nil, apierrors.NewConflict(sshv1.Resource("accesses"), tgt.Access.Name, fmt.Errorf("external Access %s/%s changed after target resolution", tgt.Access.Namespace, tgt.Access.Name))
 	}
 	if access.Spec.Type != sshv1.AccessTypeExternal {
-		return nil, fmt.Errorf("access %s/%s is not External", bound.Namespace, bound.Access)
+		return nil, fmt.Errorf("access %s/%s is not External", tgt.Access.Namespace, tgt.Access.Name)
 	}
-	endpoint, ok := findEndpoint(access.Spec.Endpoints, bound.Endpoint)
+	endpoint, ok := findEndpoint(access.Spec.Endpoints, external.Endpoint)
 	if !ok {
-		return nil, fmt.Errorf("endpoint %q no longer exists in Access %s/%s", bound.Endpoint, bound.Namespace, bound.Access)
+		return nil, fmt.Errorf("endpoint %q no longer exists in Access %s/%s", external.Endpoint, tgt.Access.Namespace, tgt.Access.Name)
 	}
 	config, err := c.endpointConfig(access.Namespace, endpoint)
 	if err != nil {

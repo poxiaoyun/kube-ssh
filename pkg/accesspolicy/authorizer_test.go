@@ -7,6 +7,7 @@ import (
 
 	sshv1 "xiaoshiai.cn/kube-ssh/apis/ssh/v1"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
+	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
 func TestAuthorizerCapabilities(t *testing.T) {
@@ -20,9 +21,10 @@ func TestAuthorizerCapabilities(t *testing.T) {
 			AllowBinds: []string{"127.0.0.1:*"},
 		},
 	}
-	authorizer := NewAuthorizer(NewMemoryStore(access))
+	authorizer := NewAuthorizer(NewMemoryStore(access), AuthorizerOptions{})
 	req := authz.Request{
-		AuthExtra: authExtra(&CredentialMatch{Access: access, Credential: &access.Spec.Credentials[0]}, CredentialTypePassword),
+		Access:           &target.Access{Namespace: access.Namespace, Name: access.Name},
+		AccessCredential: access.Spec.Credentials[0].Username,
 		Attributes: authz.Attributes{
 			Action: string(authz.CapabilityLocalForward),
 			Extra:  map[string][]string{"destination_port": {"8080"}},
@@ -75,10 +77,13 @@ func TestAuthorizerCapabilities(t *testing.T) {
 
 func TestAuthorizerEmptyCapabilitiesInheritDefaults(t *testing.T) {
 	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))
-	authorizer := NewAuthorizer(NewMemoryStore(access), CapabilityDefaults{Allow: []sshv1.Capability{sshv1.CapabilityExec}})
+	authorizer := NewAuthorizer(NewMemoryStore(access), AuthorizerOptions{
+		Defaults: CapabilityDefaults{Allow: []sshv1.Capability{sshv1.CapabilityExec}},
+	})
 	req := authz.Request{
-		AuthExtra:  authExtra(&CredentialMatch{Access: access, Credential: &access.Spec.Credentials[0]}, CredentialTypePassword),
-		Attributes: authz.Attributes{Action: string(authz.CapabilityExec)},
+		Access:           &target.Access{Namespace: access.Namespace, Name: access.Name},
+		AccessCredential: access.Spec.Credentials[0].Username,
+		Attributes:       authz.Attributes{Action: string(authz.CapabilityExec)},
 	}
 	decision, _, err := authorizer.Authorize(context.Background(), req)
 	if err != nil || decision != authz.DecisionAllow {
@@ -91,13 +96,13 @@ func TestAuthorizerEmptyCapabilitiesInheritDefaults(t *testing.T) {
 	}
 }
 
-func TestAuthorizerNoOpinionWithoutAccessContext(t *testing.T) {
-	decision, _, err := NewAuthorizer(NewMemoryStore()).
+func TestAuthorizerDeniesWithoutAccess(t *testing.T) {
+	decision, _, err := NewAuthorizer(NewMemoryStore(), AuthorizerOptions{}).
 		Authorize(context.Background(), authz.Request{})
 	if err != nil {
 		t.Fatalf("Authorize() error = %v", err)
 	}
-	if decision != authz.DecisionNoOpinion {
-		t.Fatalf("decision = %q, want NoOpinion", decision)
+	if decision != authz.DecisionDeny {
+		t.Fatalf("decision = %q, want Deny", decision)
 	}
 }

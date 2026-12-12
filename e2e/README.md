@@ -62,7 +62,7 @@ make test-e2e FOCUS='TestDoesNotExist' E2E_COUNT=0
 The initial suite covers:
 
 - SSH exec command and exit code propagation
-- legacy SCP upload and download through the built-in extension core
-- SFTP batch upload and download through the built-in extension core
+- legacy SCP upload and download through direct helper exec
+- SFTP batch upload and download through direct helper exec
 - container extension startup, `x11-req` environment injection, reverse `x11`
   channel open, and bidirectional data through `ssh_extension`

@@ -146,7 +146,7 @@ flowchart LR
 | Module | Responsibility |
 | --- | --- |
 | SSH server | Owns the host key, SSH handshake, authentication method negotiation, and the per-connection protocol adapter selection. The selected adapter owns the channel and request state machine. This is the only externally exposed entry point. |
-| Target resolver | Resolves a connection to a concrete target from the SSH username, certificate principal or extension, source IP, and policy. It also derives the default shell, capability switches, and session affinity. A Pod target binds namespace, Pod, and container; an External target binds an Access and an endpoint. |
+| Target resolver | Resolves a connection to a concrete target from the Access named by the SSH username, the authenticated identity, source IP, and Access policy. It also derives the default shell, capability switches, and session affinity. A Pod target binds namespace, Pod, container, and the Access; an External target binds an Access and an endpoint. |
 | Authorizer | Decides independently for each SSH channel whether the authenticated principal may perform that operation (`shell`, `exec`, `sftp`, port forwarding, and so on) against the target. It can call Kubernetes SubjectAccessReview or an external system. |
 | Pod backend | Owns Pod operation and helper semantics. The API Server transport uses `pods/exec` and `pods/portforward`; the CRI transport connects to the node data plane and uses CRI v1 streaming. |
 | SSH proxy | Establishes one SSH transport with gateway-owned upstream credentials and proxies channels and requests in both directions within the inbound connection. The dial address comes only from the resolved External endpoint. |
@@ -157,7 +157,7 @@ flowchart LR
 | Module | Responsibility |
 | --- | --- |
 | Kubernetes CRD | Defines Pod selectors, credentials, containers, session settings, and capability policy with the workload-local `ssh.xiaoshiai.cn/v1, Kind=Access` resource. The gateway watches it through an informer and applies changes without a restart. |
-| External hook | An HTTP webhook provides external authentication, target hints in the authentication result, and dynamic authorization. |
+| External hook | An HTTP webhook provides external authentication and dynamic authorization. |
 | Static config | Local YAML configuration with no external dependency, intended for development and minimal deployments. |
 
 **Kubernetes control plane and node runtime path**
@@ -183,26 +183,21 @@ transport. `sshproxy` owns the complete lifecycle of one upstream SSH
 connection: dialing, protocol proxying, and resource cleanup. It does not
 implement the per-operation `Backend` interface and never enters the Kubernetes
 exec or CRI path. Both adapters request authorization and record audit and
-metrics through the same operation lifecycle seam and do not depend on
-`gateway` implementation types or handlers.
+metrics through an operation callback seam and do not depend on `gateway`
+implementation types or handlers.
 
-The Pod exec, SCP, and SFTP execution layer depends on
-`sshprotocol.ServerSession` to read the command, environment, PTY, and agent
-socket, use the session streams, and return an exit status. The concrete
-`podssh.serverSession` owns SSH request decoding and channel cleanup. The
-shared interface does not depend on the Pod backend and does not expose request
-dispatch or locking details.
+`podssh.serverSession` owns one SSH session: request decoding, the accepted
+operation, its request listeners, and the session channel. It reads the
+command, environment, and PTY directly and runs the backend operation, so no
+shared session interface sits between the protocol adapter and the backend.
 
 Each session derives its own cancellation scope from the connection context.
-The request loop configures and starts one execution task and tracks it through
-`WaitGroup.Go`. The execution layer shares authorization and result handling,
-and the session owner sends exactly one exit status. When the session ends, it
-cancels backend execution, closes the window queue and agent socket, and waits
-for the execution task to return without cancelling other sessions on the same
-connection. Container extensions are the exception: session close stops only
-that session's extension entry. Channels the extension already opened toward
-the client use the connection context and continue until they close or the
-connection ends.
+The request loop records parameters and starts one operation task. When the
+session ends, the session cancels the operation, stops its request listeners,
+closes the window queue, and waits for its tasks without cancelling other
+sessions on the same connection. A stopped listener stops accepting; the
+connections it already accepted drain until they close or the connection ends.
+
 
 Requests use complete structured decoding, and malformed payloads are
 rejected. The window queue keeps only the latest size so resize delivery cannot
@@ -286,8 +281,9 @@ implementation writes JSON to stdout.
 An external user runs `ssh default.nginx.app@kube-ssh`. The gateway processes
 the connection as follows:
 
-1. Complete the SSH handshake, authenticate the user, resolve the target Pod
-   from the SSH username or certificate, and authorize the operation.
+1. Complete the SSH handshake, locate the Access named by the SSH username,
+   authenticate the user, resolve the target Pod from that Access, and
+   authorize the operation.
 2. Inject `env` requests subject to the allowlist. Record the terminal type and
    size from `pty-req` and add `TERM` to the exec environment.
 3. On `shell`, call Kubernetes `pods/exec` with `TTY: true`, connect
@@ -335,9 +331,8 @@ or expand it locally.
 
 ### SFTP and SCP
 
-The helper's built-in extension host provides the SFTP server inside the target
-container. The gateway authorizes the `sftp` capability, then opens a built-in
-extension stream and passes bytes through without parsing SFTP content.
+The helper's `sftp` command provides the SFTP server inside the target container.
+The gateway authorizes `sftp`, launches that command, and relays its stdio.
 File-level authorization comes from the container user and filesystem
 permissions inherited by the helper process.
 
@@ -346,9 +341,8 @@ OpenSSH `internal-sftp` is an `sshd` feature and is unavailable in business
 containers without `sshd`.
 
 Legacy SCP is an `exec scp -t` or `scp -f` protocol. kube-ssh does not require a
-`scp` binary in the target container; the built-in extension host provides the
-legacy sink or source protocol. The gateway parses the exec command, authorizes
-`scp`, and routes the session stream to the built-in SCP handler. Newer OpenSSH
+`scp` binary in the target container; the helper provides the legacy sink or source protocol. The gateway parses the exec command, authorizes
+`scp`, and runs the helper `scp` command over stdio. Newer OpenSSH
 `scp` clients use SFTP by default and follow the built-in SFTP path.
 
 ### Local port forwarding
@@ -362,9 +356,9 @@ with the port-forward stream.
 **Case B: access other addresses through the Pod network view** (requires
 explicit enablement and a separate authorization decision)
 
-Open a built-in `dial` extension stream on the helper host; the helper dials the
-destination from the Pod network namespace and copies bytes both ways between
-the extension stream and the TCP socket. See
+Start the helper `dial` command in the target container. The helper sends the
+connection result before the gateway confirms the SSH channel, then proxies the
+TCP socket over stdio. See
 [Container helper](#container-helper).
 
 **Policy constraints**
@@ -381,7 +375,7 @@ the extension stream and the TCP socket. See
 
 SOCKS negotiation happens in the SSH client. The server receives a series of
 `direct-tcpip` channels, so dynamic forwarding reuses the Case B built-in dial
-path: each channel opens one dial stream on the helper host.
+path: each non-loopback channel starts one helper `dial` command.
 
 When `local_forward` is enabled:
 
@@ -398,8 +392,8 @@ inside the target container:
 
 ```text
 Pod or container process
-    -> built-in remote-forward handler listens on 127.0.0.1:<remote-port>
-    -> extension stream
+    -> helper forward command listens on the requested address
+    -> yamux stream over that helper exec
     -> kube-ssh gateway
     -> SSH forwarded-tcpip channel
     -> SSH client
@@ -419,8 +413,7 @@ When enabled:
   forwarding is allowed, the helper binds the requested address in the Pod. The
   authorizer evaluates `0.0.0.0`, Pod IPs, port ranges, and source restrictions
   from the bind host, bind port, and target Pod policy.
-- Support `cancel-tcpip-forward`; cancellation closes the helper listener and
-  releases the mux stream.
+- Support `cancel-tcpip-forward`; cancellation closes the listener; established streams drain.
 - Support remote port `0` and return the actual port in the `tcpip-forward`
   success payload.
 - Record every in-Pod inbound connection with bind address, source address,
@@ -434,15 +427,18 @@ When enabled:
 The client agent request is authorized through the `agent_forward` capability.
 After authorization, the helper provides a temporary agent socket inside the
 target container, and the gateway maps each socket stream to an OpenSSH
-`auth-agent@openssh.com` channel. Session or connection close closes the socket
-and helper. The gateway does not copy or persist client private keys.
+`auth-agent@openssh.com` channel. Session close removes the socket, and active streams drain. Connection close
+ends the helper and its streams. The gateway does not copy or persist client private keys.
 
 ### Container extensions and X11 forwarding
 
 Pod SSH routes non-built-in session requests, subsystems, and channels through
 the container extension mechanism. Each entry maps to an executable under the
-configured extension roots, started by `kube-ssh-helper exec-extension` and
-connected to the gateway through the yamux extension channel protocol.
+configured extension roots and starts through `kube-ssh-helper exec-extension`.
+External entries negotiate `stdio` or `yamux` on startup. `stdio` carries the
+operation directly and cannot open reverse channels; `yamux` uses one
+operation-scoped session over exec stdio for channels, requests, and
+subsystems that need reverse streams.
 `ssh_extension` is disabled by default. Once enabled, policy can authorize
 individual entries through `Attributes.Path` and `Attributes.Extra`.
 Kubernetes SAR maps Pod extensions to `pods/exec` (`create`). The complete
@@ -455,8 +451,8 @@ X11 forwarding is one instance of the mechanism:
   writes a private Xauthority file, and returns `DISPLAY` and `XAUTHORITY`
   environment overrides. When an application connects to the listener, the
   extension asks the gateway to open a standard server-initiated `x11` channel
-  through `ext.open_channel("x11", ...)`. When the session ends, the gateway
-  sends `ext.session_closed`; the extension stops accepting connections and
+  using a reverse yamux stream. When the session ends, the gateway half-closes
+  the setup stream; the extension stops accepting connections and
   removes Xauthority. Open channels continue until they close or the connection
   ends.
 - **External Access**: the gateway passes `x11-req` and `x11` channels to the
@@ -517,22 +513,12 @@ provides SFTP and SCP inside the target container.
 
 ### Helper commands
 
-The helper is one static binary with one hosting subcommand and one metadata
-subcommand:
-
-```text
-kube-ssh-helper exec-extension --kind <kind> --name <name>  # host one extension entry
-kube-ssh-helper version                                     # version, commit, platform, protocol, capabilities
-```
-
-`--kind builtins --name core` starts the trusted built-in host for SFTP, SCP,
-local dialing, agent forwarding, and remote forwarding. Other entries resolve
-to executables under the configured extension roots. The gateway authorizes the
-matching SSH capability before invoking either form.
-
-After starting the helper, the gateway runs `version` to verify the version,
-commit, protocol version, and required capabilities. OS and architecture
-identify the helper build platform for diagnostics.
+The helper is one static binary. `sftp` and `scp` serve their native stdio
+protocols. `dial` sends a readiness reply and relays TCP over stdio. `agent` and
+`forward` use one yamux listener each. `exec-extension --kind KIND --name NAME`
+negotiates `stdio` or `yamux` with the external entry as described in
+[EXTENSION_DESIGN.md](EXTENSION_DESIGN.md).
+The gateway verifies the helper build and command capabilities with `version`.
 
 ### Distribution
 
@@ -581,19 +567,17 @@ When a Pod has multiple containers (a main container plus sidecars),
 `pods/exec` requires a container name, so kube-ssh must determine the target
 container first.
 
-Direct Pod mode uses `namespace.pod[.container]`. CRD mode uses
-`namespace.access[.container]`. The resolver selects the interpretation from
-the authentication result; the two formats cannot be distinguished reliably by
-segment count or resource existence alone.
+Every target comes from an Access. The SSH username locates the Access:
+`namespace.access`, optionally refined inside that Access with `~pod` or
+`.container`.
 
-- A CRD credential result binds the Access namespace and name. The Access
-  resolver matches the complete `namespace.access` prefix and then parses the
-  optional suffix as the container.
-- Static or webhook authentication without an Access binding uses the Pod
-  resolver with `namespace.pod[.container]`.
+- The resolver matches the complete `namespace.access` prefix and then
+  interprets the suffix against the Pods or endpoints the Access selected.
 - An Access name may contain `.` without ambiguity because the boundary comes
-  from the complete Access name bound in the authentication result, not from a
-  fixed number of SSH username segments.
+  from the complete Access name, not from a fixed number of SSH username
+  segments.
+- A username that names no Access cannot authenticate; there is no direct Pod
+  target outside an Access.
 
 An explicit container must be a regular container of the selected Pod. When the
 container is omitted, the resolver uses the
@@ -651,9 +635,10 @@ verify credentials and map identity. The authorization layer then decides
 access.
 
 SSH has no reliable, client-compatible field dedicated to the kube-ssh target.
-kube-ssh therefore defines the SSH username as the target locator, not as a
-human identity field. Common forms are `namespace.pod`,
-`namespace.pod.container`, or an Access or alias target name.
+kube-ssh therefore defines the SSH username as the Access locator, not as a
+human identity field. Common forms are `namespace.access`,
+`namespace.access.container`, `namespace.access~pod`, and
+`namespace.access~pod.container`.
 
 ```text
 Authenticate(ctx, request) -> identity, result
@@ -662,11 +647,12 @@ Authenticate(ctx, request) -> identity, result
 Base methods are password authentication and public key authentication.
 
 The gateway `authentication.methods` setting allows `publickey` and `password`
-by default. For Access login, the gateway derives methods from the current
-Access inbound `credentials` (including Secret references) and intersects them
-with the gateway allowlist. Credentials from other Access resources do not
-expand the list. An empty intersection rejects the connection. Direct Pod login
-uses the static credentials and webhook providers configured on the gateway.
+by default. The `none` probe always offers the same configured methods for every
+SSH username; it never reveals whether an Access exists or which credential
+types that Access declares. After the client sends a credential, the gateway
+locates the Access named by the username and verifies the credential only for
+an existing Access. A username that names no Access fails as a generic
+authentication error, indistinguishable from a bad credential.
 
 The client first sends a `none` query for authentication methods.
 `NoClientAuthCallback` returns the callbacks allowed for this connection through
@@ -686,15 +672,30 @@ IdPs.
 
 - Successful authentication establishes the user identity. It does not
   establish authorization.
-- The SSH username is a target selector (see [Target selection](#target-selection)).
-  Human identity must not be inferred from it.
+- The SSH username is a target locator, not a login name (see
+  [Target selection](#target-selection)). No authenticator derives identity from
+  it: static entries and Access credentials derive identity from the matched
+  credential entry, certificate and webhook providers from the external
+  identity. For Access credentials the locator selects which Access owns the
+  credential, which is target selection, not identity.
+- Authentication runs only for a username that names an Access. The Access
+  lookup happens after the credential is submitted and before credential
+  matching, so it does not create a pre-authentication Access oracle.
+- Authorization is independent of the SSH username. It receives the
+  authenticated identity and the resolved target, and decides whether that
+  identity may perform the operation.
 - Human identity comes from the authentication result: a webhook or IdP, a
   certificate principal, an OIDC subject, or the `username` on a CRD credential
   entry.
 - Passwords are never written to disk in plaintext or recorded in audit.
   Static passwords use strong hashes only.
-- Multiple authentication providers can run in sequence or in parallel with
-  explicit precedence and fail-closed behavior.
+- Providers run in a fixed order: static public keys, static passwords, Access
+  credentials, the external webhook, then anonymous. The first provider that
+  recognizes the credential produces the identity; providers return "not
+  provided" for credentials they do not handle, and any other error rejects the
+  attempt. Anonymous accepts every credential the earlier providers did not, so
+  enable it only when that fallback is intended. kube-ssh does not combine
+  providers, so multi-factor authentication is not supported.
 
 **Password authentication**: kube-ssh treats the SSH `password` method as token
 authentication. The SSH username identifies the target locator only. The
@@ -705,10 +706,14 @@ inferred from the SSH username or password.
 
 Without an external identity source, a CRD `Access` can declare local user
 information on each credential. `spec.credentials[].username` is the local
-username produced after that credential succeeds. `uid`, `groups`, and `extra`
-are additional attributes. One key or password credential entry maps to one
-user. If multiple users share the same secret, declare multiple credential
+username produced after that credential succeeds. `uid` and `groups` are
+additional identity attributes. One key or password credential entry maps to
+one user. If multiple users share the same secret, declare multiple credential
 entries, each with its own local username.
+
+`spec.credentials` is optional. When an Access declares none, static, webhook,
+or anonymous identities can still target it; those identities use the gateway
+default capabilities and the Access container constraints.
 
 CRD token and public key authentication resolve the target `Access` exactly from
 the SSH username and then match credentials only within that Access
@@ -842,15 +847,13 @@ CRD policy, or a webhook decides access, those authorizers can return terminal
 
 ### Target selection
 
-The SSH username should encode the target, for example
-`namespace.pod.container`. Because the username carries target routing, human
+The SSH username locates the Access: `namespace.access`, refined inside that
+Access with `~pod` or `.container`. Authentication produces identity only; it
+never selects a target. Because the username carries target routing, human
 identity must not be inferred from it.
 
-| Priority | Target selection method |
-| --- | --- |
-| 1 | OpenSSH certificate extension or target hints in the authentication result |
-| 2 | SSH username encoding a target (for example `default.nginx.app`) |
-| 3 | Server-side policy or target alias (CRD or Access resolver) |
+A username that names no Access fails authentication. The Access resolver then
+selects the Pod or external endpoint from the Access configuration.
 
 **Avoid** passing the target in the remote command; that conflicts with
 `ssh pod cmd`, `scp`, and `sftp` semantics. Security decisions do not depend on
@@ -957,7 +960,7 @@ interfaces:
 | Extension point | Responsibility |
 | --- | --- |
 | `SSHAuthenticator` | Verify SSH password or public key credentials and produce a stable principal and authentication attributes |
-| `target.Resolver` | Resolve the SSH username, authentication attributes, and source IP into a bound Pod/container or External Access/endpoint |
+| `target.Resolver` | Resolve the Access named by the SSH username and the authenticated identity into a bound Pod/container or External Access/endpoint |
 | `authz.Authorizer` | Decide whether the principal may perform a specific SSH operation against the target |
 | `audit.Sink` | Receive structured audit events; the current implementation writes stdout JSON |
 
@@ -968,8 +971,9 @@ to most deployment complexity.
 
 **Local CLI or environment configuration** (development and small deployments)
 
-Declare credentials and authorization rules in gateway startup configuration
-with no external dependency.
+Declare identity credentials and authorization rules in gateway startup
+configuration. Targets still come from Access, so this source does not remove
+the Kubernetes dependency.
 
 **Kubernetes CRD** (Kubernetes-native installation and GitOps)
 
@@ -983,7 +987,6 @@ an endpoint and enters the SSH proxy protocol passthrough.
 The gateway calls an external service at decision points for dynamic logic that
 a CRD cannot express:
 
-- return target hints after authentication
 - enterprise IAM or SSO identity verification
 - dynamic authorization
 - identity mapping (enterprise identity to kube-ssh user, groups, and audit
@@ -992,9 +995,10 @@ a CRD cannot express:
 ### HTTP webhook protocol
 
 kube-ssh webhooks use a kube-ssh JSON protocol and do not reuse Kubernetes
-`TokenReview` or `SubjectAccessReview` objects. SSH needs the SSH username,
-public key, target hints, SSH capability, and forward host and port. Wrapping
-native Kubernetes review objects would lose information or misrepresent it.
+`TokenReview` or `SubjectAccessReview` objects. Authentication needs the SSH
+username and credential; authorization needs the authenticated identity,
+target attributes, SSH capability, and forward host and port. Wrapping native
+Kubernetes review objects would lose information or misrepresent it.
 
 The webhook HTTP client uses familiar Kubernetes webhook configuration fields
 without requiring a kubeconfig:
@@ -1050,28 +1054,15 @@ Authentication webhook response:
     "name": "alice@example.com",
     "groups": ["platform"]
   },
-  "method": "webhook",
-  "targetHints": [
-    {
-      "kind": "kube",
-      "options": [
-        {"key": "namespaces", "value": "default"},
-        {"key": "pods", "value": "nginx"},
-        {"key": "containers", "value": "app"}
-      ],
-      "extra": {
-        "aliases": ["dev-nginx"]
-      }
-    }
-  ]
+  "method": "webhook"
 }
 ```
 
 `authenticated=false` means the credential was explicitly rejected. A webhook
 call failure, an `error` field, or an invalid response shape fails
-authentication. An authentication webhook can return `targetHints`, but a hint
-is not an authorization decision; `target.Resolver` and `authz.Authorizer`
-still run.
+authentication. An authentication webhook returns identity only; the SSH
+username locates the Access that provides the target. Identity is not an
+authorization decision; `authz.Authorizer` still runs for every operation.
 
 Authorization webhook request:
 
@@ -1232,15 +1223,15 @@ layer. Packages are organized by semantic layer:
 | --- | --- |
 | `gateway` | Process configuration and dependency assembly; inbound SSH authentication, target resolution, protocol selection, operation authorization, audit, and connection lifecycle |
 | `authn` / `authz` / `audit` | Independent interfaces and adapters for credential authentication, operation authorization, and audit records |
-| `target` | Resolved targets, target hints, resolver inputs, and the resolver chain |
+| `target` | Resolved targets, typed bindings, and resolver inputs |
 | `sshprotocol` | Protocol interfaces and shared operation lifecycle for one authenticated SSH connection |
 | `podssh` / `sshproxy` | The two complete connection protocol adapters; the former terminates the protocol and executes Pod operations, the latter proxies a complete upstream SSH connection |
 | `extension` | Gateway-side extension manager, extension root resolution, and security guardrails |
-| `extension-protocol` | Standalone binary channel protocol and client/server over yamux; session, request, and channel operations with no gateway dependencies |
+| `extension-protocol` | Stream-mode negotiation, bounded prefixes, and stdio/yamux adapters shared with external entries |
 | `podssh/backend` | Pod execution seam for commands, Pod port forwarding, and helper extension process startup; the transport hides the concrete path |
 | `podssh/backend/apiserver` | Executes operations through Kubernetes API Server `pods/exec` and `pods/portforward` and owns gateway-side helper injection |
 | `podssh/backend/cri` | Gateway-to-node data plane TLS/SPDY transport and OIDC or signature authentication; `podssh/backend/cri/node` executes against CRI v1 |
-| `podssh/backend/helper` | In-container helper protocol, the trusted built-in extension host, external extension hosting, and helper lifecycle |
+| `podssh/backend/helper` | In-container helper commands and external process hosting |
 | `podtarget` | Kubernetes Pod target representation, resolution, container selection, and Pod instance binding |
 | `accesspolicy` | Access CRD authentication, target and endpoint selection, authorization, status, and informer runtime |
 | `ioproxy` | Bidirectional stream copy, half-close, context shutdown, terminal result, and traffic observation |
@@ -1248,8 +1239,8 @@ layer. Packages are organized by semantic layer:
 | `webhook` / `metrics` / `version` | HTTP webhook transport, observability records, and build version information |
 
 Dependencies point from the gateway composition layer to these interfaces and
-adapters. `target` does not depend on authentication implementations;
-authentication results can carry hints defined by `target`. `podssh` depends
+adapters. `target` does not depend on authentication implementations, and
+authentication produces identity only. `podssh` depends
 only on `podssh/backend` interfaces. `sshproxy` owns the upstream SSH connector.
 Each connection protocol adapter stays independent of concrete `gateway` types.
 `podssh/backend` is part of the Pod SSH branch and remains an independent Go
@@ -1275,9 +1266,9 @@ map errors to protocol failures and never send HTTP status codes to clients.
 The Pod data plane execution path is fixed:
 
 ```text
-podssh -> backend.Executor -> selected transport
-                                      |-- API Server
-                                      `-- CRI -> kube-ssh-node -> CRI v1
+podssh -> backend.Backend
+             |-- API Server
+             `-- CRI -> kube-ssh-node -> CRI v1
 ```
 
 `podssh/backend` is the sole semantic owner of the helper, SFTP/SCP,
@@ -1285,7 +1276,7 @@ non-loopback dialing, remote forwarding, and agent forwarding. The two transport
 adapters only execute container commands, perform Pod port forwarding, and
 prepare the helper on their own path; they do not duplicate Pod SSH operation
 semantics. Compile-time dependencies point at the seam: the `apiserver` and
-`cri` adapters import `backend.Transport`, and `gateway`, as the composition
+`cri` adapters implement `backend.Backend`, and `gateway`, as the composition
 root, selects and injects one of them.
 
 Current top-level directories:

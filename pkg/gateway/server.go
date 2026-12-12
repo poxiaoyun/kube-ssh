@@ -75,7 +75,7 @@ func (s *gateway) handleConnection(parent context.Context, raw net.Conn, signer 
 		}
 		handlers.Wait()
 		if snapshot.established {
-			s.metrics.ConnectionClosed(snapshot.authenticated.info.Method)
+			s.metrics.ConnectionClosed(string(snapshot.authenticated.info.Method))
 		}
 		finishAudit()
 	}()

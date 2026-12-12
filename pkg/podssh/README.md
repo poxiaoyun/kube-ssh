@@ -12,7 +12,8 @@ agent forwarding, container extensions, PTY, environment, signal, and
 window-change behavior. Non-built-in session requests, subsystems, and channels
 route to an executable under the configured extension roots; extension
 environment overrides are injected into later shell or exec commands in the
-same session. Built-in SFTP, SCP, local dialing, agent forwarding, and remote
-forwarding use the same extension stream protocol through the helper's
-in-process built-in core. The adapter rejects unsupported protocol messages and
-never connects to an upstream SSH endpoint.
+same session. The adapter's extension paths use `Backend.ExecHelper` to run
+built-in and external entries. SFTP, SCP, and non-loopback dialing use direct
+stdio. External entries negotiate `stdio` or `yamux` on their own helper exec;
+built-in reverse operations use yamux. The adapter rejects unsupported messages
+and leaves upstream SSH to SSH Proxy.

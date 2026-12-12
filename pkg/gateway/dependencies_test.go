@@ -171,7 +171,7 @@ func TestBuildAuthenticatorWebhook(t *testing.T) {
 	opts := NewDefaultOptions()
 	opts.Authentication.Webhook.Server = server.URL
 
-	authenticator, err := buildAuthenticator(opts, nil)
+	authenticator, err := buildAuthenticator(opts, authn.NewChain())
 	if err != nil {
 		t.Fatalf("buildAuthenticator() error = %v", err)
 	}

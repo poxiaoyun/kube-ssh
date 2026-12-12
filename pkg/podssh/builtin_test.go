@@ -1,26 +1,44 @@
 package podssh_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
-	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 
-func TestPodBuiltinSCP(t *testing.T) {
-	backend := &builtinTestBackend{}
-	address := startPodSSHServer(t, backend, allowBuiltinOperation)
+func TestPodBuiltinHelpers(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "kube-ssh-helper")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../../cmd/kube-ssh-helper")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build kube-ssh-helper: %v\n%s", err, output)
+	}
+	backend := &builtinTestBackend{binary: binary}
+	t.Run("SCP upload", func(t *testing.T) { testPodRawSCPUpload(t, backend) })
+	t.Run("SCP missing file", func(t *testing.T) { testPodRawSCPMissingFile(t, backend) })
+	t.Run("SFTP transfer", func(t *testing.T) { testPodRawSFTP(t, backend) })
+	t.Run("dial", func(t *testing.T) { testPodRawDial(t, backend) })
+	t.Run("dial refusal", func(t *testing.T) { testPodRawDialRefusal(t, backend) })
+	t.Run("agent forwarding", func(t *testing.T) { testPodBuiltinAgentForwarding(t, backend) })
+	t.Run("remote forwarding", func(t *testing.T) { testPodBuiltinRemoteForwarding(t, backend) })
+}
+
+func testPodRawSCPUpload(t *testing.T, b backend.Backend) {
+	address := startPodSSHServer(t, b, nil)
 	client := dialPodSSH(t, address)
 	defer client.Close()
 
@@ -66,9 +84,8 @@ func TestPodBuiltinSCP(t *testing.T) {
 	}
 }
 
-func TestPodBuiltinSFTP(t *testing.T) {
-	backend := &builtinTestBackend{}
-	address := startPodSSHServer(t, backend, allowBuiltinOperation)
+func testPodRawSCPMissingFile(t *testing.T, b backend.Backend) {
+	address := startPodSSHServer(t, b, nil)
 	client := dialPodSSH(t, address)
 	defer client.Close()
 
@@ -81,18 +98,45 @@ func TestPodBuiltinSFTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, err := session.StdoutPipe()
+	var stdout, stderr bytes.Buffer
+	session.Stdout = &stdout
+	session.Stderr = &stderr
+	if err := session.Start("scp -f " + filepath.Join(t.TempDir(), "missing")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(stdin, "\x00"); err != nil {
+		t.Fatal(err)
+	}
+	// The SCP client keeps stdin open while waiting for the remote status.
+	var exit *ssh.ExitError
+	if err := session.Wait(); !errors.As(err, &exit) || exit.ExitStatus() != 1 {
+		t.Fatalf("SCP exit = %v, want exit status 1", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x01") || !strings.Contains(stdout.String(), "missing") {
+		t.Fatalf("SCP stdout = %q, want protocol error for the missing file", &stdout)
+	}
+	if !strings.Contains(stderr.String(), "no such file or directory") {
+		t.Fatalf("SCP stderr = %q, want file diagnostic on SSH extended data", &stderr)
+	}
+}
+
+func testPodRawSFTP(t *testing.T, b backend.Backend) {
+	address := startPodSSHServer(t, b, nil)
+	client := dialPodSSH(t, address)
+	defer client.Close()
+
+	channel, requests, err := client.OpenChannel("session", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := session.RequestSubsystem("sftp"); err != nil {
-		t.Fatal(err)
+	defer channel.Close()
+	if ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"})); !ok || err != nil {
+		t.Fatalf("request SFTP = %v, %v", ok, err)
 	}
-	sftpClient, err := sftp.NewClientPipe(stdout, stdin)
+	sftpClient, err := sftp.NewClientPipe(channel, sshChannelInput{channel})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sftpClient.Close()
 	path := filepath.Join(t.TempDir(), "hello.txt")
 	file, err := sftpClient.Create(path)
 	if err != nil {
@@ -111,9 +155,24 @@ func TestPodBuiltinSFTP(t *testing.T) {
 	if string(data) != "hello" {
 		t.Fatalf("file data = %q", data)
 	}
+	if err := sftpClient.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := <-requests
+	if request == nil || request.Type != "exit-status" {
+		t.Fatalf("SFTP terminal request = %v, want exit-status", request)
+	}
+	var status struct{ Code uint32 }
+	if err := ssh.Unmarshal(request.Payload, &status); err != nil || status.Code != 0 {
+		t.Fatalf("SFTP exit status = %d, decode error = %v", status.Code, err)
+	}
 }
 
-func TestPodBuiltinDial(t *testing.T) {
+type sshChannelInput struct{ ssh.Channel }
+
+func (s sshChannelInput) Close() error { return s.Channel.CloseWrite() }
+
+func testPodRawDial(t *testing.T, b backend.Backend) {
 	listener, err := net.Listen("tcp", "127.0.0.2:0")
 	if err != nil {
 		t.Skipf("127.0.0.2 is unavailable: %v", err)
@@ -121,8 +180,7 @@ func TestPodBuiltinDial(t *testing.T) {
 	defer listener.Close()
 	go echoAcceptedConnection(listener)
 
-	backend := &builtinTestBackend{}
-	address := startPodSSHServer(t, backend, allowBuiltinOperation)
+	address := startPodSSHServer(t, b, nil)
 	client := dialPodSSH(t, address)
 	defer client.Close()
 
@@ -134,9 +192,31 @@ func TestPodBuiltinDial(t *testing.T) {
 	assertEcho(t, conn, "dial")
 }
 
-func TestPodBuiltinAgentForwarding(t *testing.T) {
-	backend := &builtinTestBackend{}
-	address := startPodSSHServer(t, backend, allowBuiltinOperation)
+func testPodRawDialRefusal(t *testing.T, b backend.Backend) {
+	listener, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("127.0.0.2 is unavailable: %v", err)
+	}
+	destination := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	address := startPodSSHServer(t, b, nil)
+	client := dialPodSSH(t, address)
+	defer client.Close()
+	conn, err := client.Dial("tcp", destination)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	var rejection *ssh.OpenChannelError
+	if !errors.As(err, &rejection) || rejection.Reason != ssh.ConnectionFailed || !strings.Contains(rejection.Message, "connection refused") {
+		t.Fatalf("Dial(%q) = %v, want SSH Connect Failed with connection refused", destination, err)
+	}
+}
+
+func testPodBuiltinAgentForwarding(t *testing.T, b backend.Backend) {
+	address := startPodSSHServer(t, b, nil)
 	client := dialPodSSH(t, address)
 	defer client.Close()
 
@@ -157,9 +237,8 @@ func TestPodBuiltinAgentForwarding(t *testing.T) {
 	}
 }
 
-func TestPodBuiltinRemoteForwarding(t *testing.T) {
-	backend := &builtinTestBackend{}
-	address := startPodSSHServer(t, backend, allowBuiltinOperation)
+func testPodBuiltinRemoteForwarding(t *testing.T, b backend.Backend) {
+	address := startPodSSHServer(t, b, nil)
 	client := dialPodSSH(t, address)
 	defer client.Close()
 
@@ -175,15 +254,56 @@ func TestPodBuiltinRemoteForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	assertEcho(t, conn, "remote")
-}
-
-func allowBuiltinOperation(sshprotocol.Operation) (sshprotocol.FinishOperation, error) {
-	return func(sshprotocol.OperationResult) {}, nil
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rebound, err := client.Listen("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("listen on the canceled address: %v", err)
+	}
+	defer rebound.Close()
+	assertEcho(t, conn, "still connected after cancel and rebind")
 }
 
 type builtinTestBackend struct {
 	backend.Backend
+	binary string
+}
+
+func (b *builtinTestBackend) ExecHelper(ctx context.Context, req backend.HelperExecRequest) (int, error) {
+	stdin, input, err := os.Pipe()
+	if err != nil {
+		return 1, err
+	}
+	defer input.Close()
+	defer stdin.Close()
+	command := exec.CommandContext(ctx, b.binary, req.Command...)
+	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+	command.WaitDelay = 5 * time.Second
+	command.Stdin = stdin
+	command.Stdout = req.Stdout
+	command.Stderr = req.Stderr
+	if err := command.Start(); err != nil {
+		return 1, err
+	}
+	_ = stdin.Close()
+	// The OS pipe lets Wait report the process exit while the SSH client
+	// still has its write side open, matching remote Kubernetes exec.
+	go func() {
+		_, _ = io.Copy(input, req.Stdin)
+		_ = input.Close()
+	}()
+	if err := command.Wait(); err != nil {
+		if status, ok := errors.AsType[*exec.ExitError](err); ok {
+			return status.ExitCode(), nil
+		}
+		return 1, err
+	}
+	return 0, nil
 }
 
 func (b *builtinTestBackend) Exec(_ context.Context, req backend.ExecRequest) (int, error) {
@@ -199,14 +319,6 @@ func (b *builtinTestBackend) Exec(_ context.Context, req backend.ExecRequest) (i
 	}
 	_, _ = fmt.Fprintln(req.Stdout, strings.Join(req.Command, " "))
 	return 0, nil
-}
-
-func (b *builtinTestBackend) Extension(ctx context.Context, _ backend.ExtensionRequest) (backend.ExtensionProcess, error) {
-	gatewayConn, extensionConn := net.Pipe()
-	go func() {
-		_ = helper.ServeBuiltin(ctx, extensionConn, extensionConn)
-	}()
-	return &extensionTestProcess{conn: gatewayConn}, nil
 }
 
 func echoAcceptedConnection(listener net.Listener) {

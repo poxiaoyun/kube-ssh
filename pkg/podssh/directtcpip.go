@@ -1,12 +1,16 @@
 package podssh
 
 import (
+	"fmt"
+	"io"
+	"strconv"
+
 	cryptossh "golang.org/x/crypto/ssh"
 	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
-	"xiaoshiai.cn/kube-ssh/pkg/extension"
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 
@@ -17,7 +21,7 @@ type directTCPIPData struct {
 	OriginPort uint32
 }
 
-func (s *Protocol) handleDirectTCPIP(conn cryptossh.Conn, newChan cryptossh.NewChannel) {
+func (s *Protocol) handleDirectTCPIP(newChan cryptossh.NewChannel) {
 	data := directTCPIPData{}
 	if err := cryptossh.Unmarshal(newChan.ExtraData(), &data); err != nil {
 		_ = newChan.Reject(cryptossh.ConnectionFailed, "error parsing direct-tcpip data: "+err.Error())
@@ -31,64 +35,66 @@ func (s *Protocol) handleDirectTCPIP(conn cryptossh.Conn, newChan cryptossh.NewC
 		OriginHost:      data.OriginAddr,
 		OriginPort:      data.OriginPort,
 	}
-	finish, err := s.begin(operation)
-	if err != nil {
-		if finish != nil {
-			finish(sshprotocol.OperationResult{})
-		}
-		_ = newChan.Reject(cryptossh.Prohibited, err.Error())
+	finish, ok := s.onChannel(newChan, operation)
+	if !ok {
 		return
 	}
-
-	remote, cleanup, err := s.openDirectTCPIPRemote(conn, data)
+	remote, err := s.openDirectTCPIPRemote(data)
 	if err != nil {
-		finish(sshprotocol.OperationResult{Err: err})
+		finish(0, err)
 		_ = newChan.Reject(cryptossh.ConnectionFailed, err.Error())
 		return
 	}
-	defer cleanup()
-
-	ch, reqs, err := newChan.Accept()
+	defer remote.Close()
+	ch, requests, err := newChan.Accept()
 	if err != nil {
-		finish(sshprotocol.OperationResult{Err: err})
+		finish(0, err)
 		return
 	}
-	go cryptossh.DiscardRequests(reqs)
-
-	proxyErr := ioproxy.ProxyWithObserver(
-		s.ctx,
-		ch,
-		remote,
-		s.metrics,
-		metrics.StreamKindDirectTCPIP,
-		metrics.StreamDirectionClientToBackend,
-		metrics.StreamDirectionBackendToClient,
-	)
-	finish(sshprotocol.OperationResult{Err: proxyErr})
+	go cryptossh.DiscardRequests(requests)
+	proxyErr := ioproxy.ProxyWithObserver(s.ctx, ch, remote, s.metrics, metrics.StreamKindDirectTCPIP,
+		metrics.StreamDirectionClientToBackend, metrics.StreamDirectionBackendToClient)
+	finish(0, proxyErr)
 }
 
-func (s *Protocol) openDirectTCPIPRemote(conn cryptossh.Conn, data directTCPIPData) (ioproxy.HalfCloser, func(), error) {
+func (s *Protocol) openDirectTCPIPRemote(data directTCPIPData) (ioproxy.HalfCloser, error) {
+	if data.DestPort == 0 || data.DestPort > 65535 {
+		return nil, fmt.Errorf("invalid port %d", data.DestPort)
+	}
 	if backend.IsPodLoopbackHost(data.DestAddr) {
-		remote, err := s.backend.PortForward(s.ctx, backend.PortForwardRequest{
+		return s.backend.PortForward(s.ctx, backend.PortForwardRequest{
 			Target: s.target,
-			Host:   data.DestAddr,
 			Port:   data.DestPort,
 		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return remote, func() { _ = remote.Close() }, nil
 	}
-	client, err := s.extensions.builtinClient(s.ctx, conn)
+	process := &dialProcess{startHelper(s.ctx, s.backend, backend.HelperExecRequest{
+		StreamRequest: backend.StreamRequest{Target: s.target, Stderr: io.Discard},
+		Capability:    helper.CommandDial,
+		Command:       []string{helper.CommandDial, data.DestAddr, strconv.FormatUint(uint64(data.DestPort), 10)},
+	})}
+	payload, err := protocol.ReadReply(process)
 	if err != nil {
-		return nil, nil, err
+		_ = process.Close()
+		return nil, fmt.Errorf("helper dial: %w", err)
 	}
-	remote, err := client.OpenChannel(s.ctx, protocol.ChannelOpenRequest{
-		ChannelType: extension.BuiltinDial,
-		Data:        extension.EncodeDialRequest(extension.DialRequest{Host: data.DestAddr, Port: data.DestPort}),
-	})
+	if len(payload) != 0 {
+		_ = process.Close()
+		return nil, fmt.Errorf("unexpected dial readiness payload")
+	}
+	return process, nil
+}
+
+// dialProcess maps the helper's terminal result to a forwarding error for the
+// proxy observer after both directions have drained.
+type dialProcess struct{ *helperProcess }
+
+func (p *dialProcess) Wait() error {
+	code, err := p.helperProcess.Wait()
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	return remote, func() { _ = remote.Close() }, nil
+	if code != 0 {
+		return fmt.Errorf("dial helper exited with status %d", code)
+	}
+	return nil
 }

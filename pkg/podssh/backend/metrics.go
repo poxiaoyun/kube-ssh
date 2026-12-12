@@ -10,8 +10,8 @@ import (
 
 const (
 	operationExec        = "exec"
+	operationHelperExec  = "helper_exec"
 	operationPortForward = "port_forward"
-	operationExtension   = "ssh_extension"
 )
 
 // WithMetrics records each completed backend operation; a nil recorder disables recording.
@@ -34,18 +34,18 @@ func (b *metricsBackend) Exec(ctx context.Context, req ExecRequest) (int, error)
 	return exitCode, err
 }
 
+func (b *metricsBackend) ExecHelper(ctx context.Context, req HelperExecRequest) (int, error) {
+	start := time.Now()
+	exitCode, err := b.next.ExecHelper(ctx, req)
+	b.recorder.BackendOperationFinished(operationHelperExec, backendResult(exitCode, err), time.Since(start))
+	return exitCode, err
+}
+
 func (b *metricsBackend) PortForward(ctx context.Context, req PortForwardRequest) (ioproxy.HalfCloser, error) {
 	start := time.Now()
 	stream, err := b.next.PortForward(ctx, req)
 	b.recorder.BackendOperationFinished(operationPortForward, errorResult(err), time.Since(start))
 	return stream, err
-}
-
-func (b *metricsBackend) Extension(ctx context.Context, req ExtensionRequest) (ExtensionProcess, error) {
-	start := time.Now()
-	process, err := b.next.Extension(ctx, req)
-	b.recorder.BackendOperationFinished(operationExtension, errorResult(err), time.Since(start))
-	return process, err
 }
 
 func backendResult(exitCode int, err error) string {

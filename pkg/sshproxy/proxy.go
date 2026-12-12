@@ -58,14 +58,14 @@ func (p *proxy) handleChannel(newChannel cryptossh.NewChannel) {
 	}
 	upstream, err := p.connect()
 	if err != nil {
-		p.finish(finish, sshprotocol.OperationResult{Err: err})
+		p.finish(finish, 0, err)
 		_ = newChannel.Reject(cryptossh.ConnectionFailed, "upstream SSH connection failed")
 		p.close()
 		return
 	}
 	upstreamChannel, upstreamRequests, err := upstream.Conn.OpenChannel(newChannel.ChannelType(), newChannel.ExtraData())
 	if err != nil {
-		p.finish(finish, sshprotocol.OperationResult{Err: err})
+		p.finish(finish, 0, err)
 		reason := "upstream rejected channel"
 		if openError, ok := err.(*cryptossh.OpenChannelError); ok {
 			_ = newChannel.Reject(openError.Reason, openError.Message)
@@ -77,7 +77,7 @@ func (p *proxy) handleChannel(newChannel cryptossh.NewChannel) {
 	downstreamChannel, downstreamRequests, err := newChannel.Accept()
 	if err != nil {
 		upstreamChannel.Close()
-		p.finish(finish, sshprotocol.OperationResult{Err: err})
+		p.finish(finish, 0, err)
 		return
 	}
 	channel := &proxiedChannel{
@@ -101,7 +101,7 @@ func (p *proxy) handleRequest(request *cryptossh.Request) (bool, []byte) {
 		return false, nil
 	}
 	if request.Type == sshprotocol.RequestTCPIPForward && p.hasRemoteForward(plan.forwardKey) {
-		p.finish(finish, sshprotocol.OperationResult{Err: fmt.Errorf("remote forward already exists")})
+		p.finish(finish, 0, fmt.Errorf("remote forward already exists"))
 		return false, nil
 	}
 	if request.Type == sshprotocol.RequestCancelTCPIPForward {
@@ -111,17 +111,17 @@ func (p *proxy) handleRequest(request *cryptossh.Request) (bool, []byte) {
 	}
 	upstream, err := p.connect()
 	if err != nil {
-		p.finish(finish, sshprotocol.OperationResult{Err: err})
+		p.finish(finish, 0, err)
 		p.close()
 		return false, nil
 	}
 	ok, payload, err := upstream.Conn.SendRequest(request.Type, request.WantReply, request.Payload)
 	if err != nil {
-		p.finish(finish, sshprotocol.OperationResult{Err: err})
+		p.finish(finish, 0, err)
 		return false, nil
 	}
 	if request.WantReply && !ok {
-		p.finish(finish, sshprotocol.OperationResult{Err: fmt.Errorf("upstream rejected %s", request.Type)})
+		p.finish(finish, 0, fmt.Errorf("upstream rejected %s", request.Type))
 		return false, payload
 	}
 	switch request.Type {
@@ -130,9 +130,9 @@ func (p *proxy) handleRequest(request *cryptossh.Request) (bool, []byte) {
 		p.addRemoteForward(key, finish)
 		finish = nil
 	case sshprotocol.RequestCancelTCPIPForward:
-		p.removeRemoteForward(plan.forwardKey, sshprotocol.OperationResult{})
+		p.removeRemoteForward(plan.forwardKey, 0, nil)
 	}
-	p.finish(finish, sshprotocol.OperationResult{})
+	p.finish(finish, 0, nil)
 	return !request.WantReply || ok, payload
 }
 
@@ -160,7 +160,7 @@ func (p *proxy) close() {
 	}
 	_ = p.downstream.Close()
 	for _, finish := range finishes {
-		finish(sshprotocol.OperationResult{Err: context.Canceled})
+		finish(0, context.Canceled)
 	}
 }
 
@@ -207,14 +207,14 @@ func (p *proxy) serveUpstreamChannels(channels <-chan cryptossh.NewChannel) {
 		}
 		downstreamChannel, downstreamRequests, err := p.downstream.OpenChannel(newChannel.ChannelType(), newChannel.ExtraData())
 		if err != nil {
-			p.finish(finish, sshprotocol.OperationResult{Err: err})
+			p.finish(finish, 0, err)
 			_ = newChannel.Reject(cryptossh.ConnectionFailed, "downstream rejected channel")
 			continue
 		}
 		upstreamChannel, upstreamRequests, err := newChannel.Accept()
 		if err != nil {
 			downstreamChannel.Close()
-			p.finish(finish, sshprotocol.OperationResult{Err: err})
+			p.finish(finish, 0, err)
 			continue
 		}
 		channel := &proxiedChannel{
@@ -266,7 +266,7 @@ func (p *proxy) serveUpstreamRequests(requests <-chan *cryptossh.Request) {
 			}
 		}
 		ok, payload, err := p.downstream.SendRequest(request.Type, request.WantReply, request.Payload)
-		p.finish(finish, sshprotocol.OperationResult{Err: err})
+		p.finish(finish, 0, err)
 		if request.WantReply {
 			accepted := ok
 			if err != nil {
@@ -286,7 +286,7 @@ type proxiedChannel struct {
 
 	mu       sync.Mutex
 	finish   sshprotocol.FinishOperation
-	exitCode *int
+	exitCode int
 }
 
 func (c *proxiedChannel) serve(downstreamRequests, upstreamRequests <-chan *cryptossh.Request) {
@@ -296,8 +296,8 @@ func (c *proxiedChannel) serve(downstreamRequests, upstreamRequests <-chan *cryp
 		c.forwardRequests(c.downstream, upstreamRequests, false)
 		close(upstreamRequestsForwarded)
 	}()
-	go copyExtended(c.downstream.Stderr(), c.upstream.Stderr())
-	go copyExtended(c.upstream.Stderr(), c.downstream.Stderr())
+	go func() { _, _ = io.Copy(c.downstream.Stderr(), c.upstream.Stderr()) }()
+	go func() { _, _ = io.Copy(c.upstream.Stderr(), c.downstream.Stderr()) }()
 	downstream := ioproxy.HalfCloser(c.downstream)
 	if c.terminalRequest {
 		downstream = requestSynchronizedChannel{Channel: c.downstream, requestsForwarded: upstreamRequestsForwarded}
@@ -307,15 +307,16 @@ func (c *proxiedChannel) serve(downstreamRequests, upstreamRequests <-chan *cryp
 	finish, exitCode := c.finish, c.exitCode
 	c.finish = nil
 	c.mu.Unlock()
-	c.proxy.finish(finish, sshprotocol.OperationResult{Err: proxyErr, ExitCode: exitCode})
+	c.proxy.finish(finish, exitCode, proxyErr)
 }
 
 func (c *proxiedChannel) forwardRequests(destination cryptossh.Channel, requests <-chan *cryptossh.Request, downstream bool) {
 	for request := range requests {
 		var finish sshprotocol.FinishOperation
-		var effect downstreamRequestEffect
+		var plan downstreamRequestPlan
 		if downstream {
-			plan, err := c.planDownstreamRequest(request)
+			var err error
+			plan, err = c.planDownstreamRequest(request)
 			if err != nil {
 				if request.WantReply {
 					_ = request.Reply(false, nil)
@@ -329,25 +330,22 @@ func (c *proxiedChannel) forwardRequests(destination cryptossh.Channel, requests
 				}
 				continue
 			}
-			effect = plan.effect
 		} else if request.Type == sshprotocol.RequestExitStatus {
 			c.recordExitStatus(request.Payload)
 		}
 		ok, err := destination.SendRequest(request.Type, request.WantReply, request.Payload)
 		if finish != nil {
-			if err != nil {
-				c.proxy.finish(finish, sshprotocol.OperationResult{Err: err})
-			} else if request.WantReply && !ok {
-				c.proxy.finish(finish, sshprotocol.OperationResult{Err: fmt.Errorf("upstream rejected %s", request.Type)})
-			} else {
-				switch effect {
-				case downstreamRequestAgentForward:
-					c.proxy.setAgentForward(finish)
-				case downstreamRequestSession:
-					c.replaceFinish(finish)
-				default:
-					c.proxy.finish(finish, sshprotocol.OperationResult{})
-				}
+			switch {
+			case err != nil:
+				c.proxy.finish(finish, 0, err)
+			case request.WantReply && !ok:
+				c.proxy.finish(finish, 0, fmt.Errorf("upstream rejected %s", request.Type))
+			case request.Type == sshprotocol.RequestAgentForward:
+				c.proxy.setAgentForward(finish)
+			case plan.session:
+				c.replaceFinish(finish)
+			default:
+				c.proxy.finish(finish, 0, nil)
 			}
 		}
 		if request.WantReply {
@@ -383,45 +381,37 @@ func (c *proxiedChannel) recordExitStatus(payload []byte) {
 	}
 	code := int(status.Status)
 	c.mu.Lock()
-	c.exitCode = &code
+	c.exitCode = code
 	c.mu.Unlock()
 }
 
-type downstreamRequestEffect uint8
-
-const (
-	downstreamRequestNone downstreamRequestEffect = iota
-	downstreamRequestSession
-	downstreamRequestAgentForward
-)
-
 type downstreamRequestPlan struct {
 	operation *sshprotocol.Operation
-	effect    downstreamRequestEffect
+	session   bool
 }
 
 func (c *proxiedChannel) planDownstreamRequest(request *cryptossh.Request) (downstreamRequestPlan, error) {
 	switch request.Type {
 	case sshprotocol.RequestShell:
 		operation := sshprotocol.Operation{ChannelType: sshprotocol.ChannelSession, RequestType: request.Type}
-		return downstreamRequestPlan{operation: &operation, effect: downstreamRequestSession}, nil
+		return downstreamRequestPlan{operation: &operation, session: true}, nil
 	case sshprotocol.RequestExec:
 		var payload struct{ Value string }
 		if err := cryptossh.Unmarshal(request.Payload, &payload); err != nil {
 			return downstreamRequestPlan{}, fmt.Errorf("parse exec request: %w", err)
 		}
 		operation := sshprotocol.Operation{ChannelType: sshprotocol.ChannelSession, RequestType: request.Type, Command: payload.Value}
-		return downstreamRequestPlan{operation: &operation, effect: downstreamRequestSession}, nil
+		return downstreamRequestPlan{operation: &operation, session: true}, nil
 	case sshprotocol.RequestSubsystem:
 		var payload struct{ Value string }
 		if err := cryptossh.Unmarshal(request.Payload, &payload); err != nil {
 			return downstreamRequestPlan{}, fmt.Errorf("parse subsystem request: %w", err)
 		}
 		operation := sshprotocol.Operation{ChannelType: sshprotocol.ChannelSession, RequestType: request.Type, Subsystem: payload.Value}
-		return downstreamRequestPlan{operation: &operation, effect: downstreamRequestSession}, nil
+		return downstreamRequestPlan{operation: &operation, session: true}, nil
 	case sshprotocol.RequestAgentForward:
 		operation := sshprotocol.Operation{ChannelType: sshprotocol.ChannelSession, RequestType: request.Type}
-		return downstreamRequestPlan{operation: &operation, effect: downstreamRequestAgentForward}, nil
+		return downstreamRequestPlan{operation: &operation}, nil
 	case sshprotocol.RequestEnvironment:
 		var payload struct{ Key, Value string }
 		if err := cryptossh.Unmarshal(request.Payload, &payload); err != nil {
@@ -445,13 +435,13 @@ func (c *proxiedChannel) replaceFinish(finish sshprotocol.FinishOperation) {
 	c.finish = finish
 	c.mu.Unlock()
 	if previous != nil {
-		c.proxy.finish(previous, sshprotocol.OperationResult{Err: fmt.Errorf("another session operation started on the same channel")})
+		c.proxy.finish(previous, 0, fmt.Errorf("another session operation started on the same channel"))
 	}
 }
 
-func (p *proxy) finish(finish sshprotocol.FinishOperation, result sshprotocol.OperationResult) {
+func (p *proxy) finish(finish sshprotocol.FinishOperation, exitCode int, err error) {
 	if finish != nil {
-		finish(result)
+		finish(exitCode, err)
 	}
 }
 
@@ -461,7 +451,7 @@ func (p *proxy) beginOperation(operation *sshprotocol.Operation) (sshprotocol.Fi
 	}
 	finish, err := p.begin(*operation)
 	if err != nil {
-		p.finish(finish, sshprotocol.OperationResult{})
+		finish(0, nil)
 		return nil, err
 	}
 	return finish, nil
@@ -471,19 +461,19 @@ func (p *proxy) addRemoteForward(key string, finish sshprotocol.FinishOperation)
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		p.finish(finish, sshprotocol.OperationResult{Err: context.Canceled})
+		p.finish(finish, 0, context.Canceled)
 		return
 	}
 	p.remoteForwards[key] = finish
 	p.mu.Unlock()
 }
 
-func (p *proxy) removeRemoteForward(key string, result sshprotocol.OperationResult) {
+func (p *proxy) removeRemoteForward(key string, exitCode int, err error) {
 	p.mu.Lock()
 	finish := p.remoteForwards[key]
 	delete(p.remoteForwards, key)
 	p.mu.Unlock()
-	p.finish(finish, result)
+	p.finish(finish, exitCode, err)
 }
 
 func (p *proxy) hasRemoteForward(key string) bool {
@@ -497,13 +487,13 @@ func (p *proxy) setAgentForward(finish sshprotocol.FinishOperation) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		p.finish(finish, sshprotocol.OperationResult{Err: context.Canceled})
+		p.finish(finish, 0, context.Canceled)
 		return
 	}
 	previous := p.agentForward
 	p.agentForward = finish
 	p.mu.Unlock()
-	p.finish(previous, sshprotocol.OperationResult{Err: fmt.Errorf("agent forwarding was requested more than once")})
+	p.finish(previous, 0, fmt.Errorf("agent forwarding was requested more than once"))
 }
 
 func parseChannelOperation(channelType string, payload []byte) (*sshprotocol.Operation, error) {
@@ -583,8 +573,4 @@ type channelForwardData struct {
 type globalForwardData struct {
 	Host string
 	Port uint32
-}
-
-func copyExtended(destination io.Writer, source io.Reader) {
-	_, _ = io.Copy(destination, source)
 }

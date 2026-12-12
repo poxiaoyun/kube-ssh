@@ -1,8 +1,6 @@
 package gateway
 
 import (
-	"context"
-	"errors"
 	"maps"
 	"strconv"
 	"sync"
@@ -11,7 +9,6 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
-	"xiaoshiai.cn/kube-ssh/pkg/metrics"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
@@ -36,6 +33,8 @@ type operationSpec struct {
 	attrs authz.Attributes
 	// auditFields are extra operation-specific audit fields.
 	auditFields map[string]string
+	// reportsExitStatus records the process status of operations that have one.
+	reportsExitStatus bool
 }
 
 // Operations are dispatched only after the connection publishes authentication.
@@ -66,10 +65,11 @@ func (s *gateway) authorizeOperation(sc *operationContext, spec operationSpec) (
 	maps.Copy(sc.audit.Fields, spec.auditFields)
 
 	decision, reason, err := s.authz.Authorize(sc.ctx, authz.Request{
-		User:       sc.info.User,
-		AuthMethod: sc.info.Method,
-		AuthExtra:  sc.info.Extra,
-		Attributes: spec.attrs,
+		User:             sc.info.User,
+		Method:           sc.info.Method,
+		Access:           sc.target.Access,
+		AccessCredential: sc.info.AccessCredential,
+		Attributes:       spec.attrs,
 	})
 	if err != nil {
 		reason = err.Error()
@@ -134,26 +134,6 @@ func (s *gateway) operationEvent(sc *operationContext, spec operationSpec, event
 		event.Authorization = &audit.Authorization{Decision: decision, Reason: sc.audit.Fields["reason"]}
 	}
 	return event
-}
-
-func resultFromExit(exitCode int, err error) string {
-	if err != nil {
-		return resultFromError(err)
-	}
-	if exitCode != 0 {
-		return metrics.ResultNonzeroExit
-	}
-	return metrics.ResultSuccess
-}
-
-func resultFromError(err error) string {
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return metrics.ResultCanceled
-		}
-		return metrics.ResultError
-	}
-	return metrics.ResultSuccess
 }
 
 func setAuditExitCode(outcome *audit.Outcome, value string) {

@@ -39,6 +39,16 @@ func TestStaticPasswordAuthenticator(t *testing.T) {
 	}
 }
 
+func TestNewStaticPasswordAuthenticatorRejectsDuplicatePassword(t *testing.T) {
+	_, err := NewStaticPasswordAuthenticator([]PasswordEntry{
+		{Subject: "alice", Password: "secret"},
+		{Subject: "bob", Password: "secret"},
+	})
+	if err == nil {
+		t.Fatal("NewStaticPasswordAuthenticator() accepted a duplicate password")
+	}
+}
+
 func TestNewStaticPasswordAuthenticatorRejectsInvalidEntry(t *testing.T) {
 	if _, err := NewStaticPasswordAuthenticator([]PasswordEntry{{Subject: "alice"}}); err == nil {
 		t.Fatal("NewStaticPasswordAuthenticator() succeeded without password")

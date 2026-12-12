@@ -83,12 +83,19 @@ func (c *PolicyCache) MatchPassword(ctx context.Context, sshUser, token string) 
 	if token == "" {
 		return nil, authn.ErrNotProvided
 	}
-	_, access, provided, err := resolveAccessLocator(ctx, c, sshUser)
+	locator, ok := ParseUserLocator(sshUser)
+	if !ok {
+		return nil, authn.ErrNotProvided
+	}
+	access, _, provided, err := locateAccess(ctx, c, locator)
 	if err != nil {
 		return nil, err
 	}
 	if !provided {
 		return nil, authn.ErrNotProvided
+	}
+	if err := validateCredentialUsernames(access); err != nil {
+		return nil, err
 	}
 	matches := make([]int, 0, 1)
 	for i := range access.Spec.Credentials {
@@ -110,12 +117,19 @@ func (c *PolicyCache) MatchPublicKey(ctx context.Context, sshUser string, pubkey
 	if pubkey == nil {
 		return nil, authn.ErrNotProvided
 	}
-	_, access, provided, err := resolveAccessLocator(ctx, c, sshUser)
+	locator, ok := ParseUserLocator(sshUser)
+	if !ok {
+		return nil, authn.ErrNotProvided
+	}
+	access, _, provided, err := locateAccess(ctx, c, locator)
 	if err != nil {
 		return nil, err
 	}
 	if !provided {
 		return nil, authn.ErrNotProvided
+	}
+	if err := validateCredentialUsernames(access); err != nil {
+		return nil, err
 	}
 	fingerprint := cryptossh.FingerprintSHA256(pubkey)
 	matches := make([]int, 0, 1)
@@ -140,6 +154,23 @@ func credentialMatch(access *sshv1.Access, matches []int, kind string) (*Credent
 	}
 	copied := access.DeepCopy()
 	return &CredentialMatch{Access: copied, Credential: &copied.Spec.Credentials[matches[0]]}, nil
+}
+
+// validateCredentialUsernames makes the status controller's identity constraint
+// effective on the authentication path: one Access maps one username to one
+// credential identity.
+func validateCredentialUsernames(access *sshv1.Access) error {
+	seen := make(map[string]struct{}, len(access.Spec.Credentials))
+	for _, credential := range access.Spec.Credentials {
+		if credential.Username == "" {
+			return fmt.Errorf("access %s/%s has a credential without username", access.Namespace, access.Name)
+		}
+		if _, exists := seen[credential.Username]; exists {
+			return fmt.Errorf("access %s/%s has duplicate credential username %q", access.Namespace, access.Name, credential.Username)
+		}
+		seen[credential.Username] = struct{}{}
+	}
+	return nil
 }
 
 func (c *PolicyCache) credentialPasswords(namespace string, credential sshv1.AccessCredential) (map[string]struct{}, error) {

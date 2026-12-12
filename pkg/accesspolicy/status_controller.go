@@ -278,19 +278,12 @@ func (c *AccessStatusController) statusContainer(pod corev1.Pod, access *sshv1.A
 		if !accessAllowed || !podtarget.ContainerAllowed(c.policy.LimitMode, explicit, container.Name, defaultContainer) {
 			continue
 		}
-		for _, credential := range access.Spec.Credentials {
-			if containerAllowed(credential.Containers, container.Name) {
-				return container.Name
-			}
-		}
+		return container.Name
 	}
 	return ""
 }
 
 func (c *AccessStatusController) validateAccess(ctx context.Context, access *sshv1.Access) (metav1.ConditionStatus, string, string) {
-	if len(access.Spec.Credentials) == 0 {
-		return metav1.ConditionFalse, "NoCredentials", "Access requires at least one credential entry."
-	}
 	usernames := make(map[string]struct{}, len(access.Spec.Credentials))
 	passwordOwners := make(map[string]string)
 	publicKeyOwners := make(map[string]string)

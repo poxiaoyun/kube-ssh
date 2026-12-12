@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -32,6 +33,18 @@ func TestParseAuthorizedKeyEntry(t *testing.T) {
 	}
 	if _, err := ParseAuthorizedKeyEntry("alice="); err == nil {
 		t.Fatal("ParseAuthorizedKeyEntry() succeeded without key")
+	}
+}
+
+func TestNewStaticPublicKeyAuthenticatorRejectsDuplicateKey(t *testing.T) {
+	pubkey := testPublicKey(t)
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pubkey)))
+	_, err := NewStaticPublicKeyAuthenticator([]AuthorizedKeyEntry{
+		{Subject: "alice", PublicKey: line},
+		{Subject: "bob", PublicKey: line},
+	})
+	if err == nil {
+		t.Fatal("NewStaticPublicKeyAuthenticator() accepted a duplicate key")
 	}
 }
 

@@ -35,19 +35,19 @@ func TestProxyForwardsExecAndDeniesUnapprovedExtension(t *testing.T) {
 
 	var operationsMu sync.Mutex
 	var operations []sshprotocol.Operation
-	noReplyFinished := make(chan sshprotocol.OperationResult, 1)
-	deniedFinished := make(chan sshprotocol.OperationResult, 1)
+	noReplyFinished := make(chan finishedOperation, 1)
+	deniedFinished := make(chan finishedOperation, 1)
 	begin := func(operation sshprotocol.Operation) (sshprotocol.FinishOperation, error) {
 		operationsMu.Lock()
 		operations = append(operations, operation)
 		operationsMu.Unlock()
 		if operation.RequestType == "no-reply@example.com" {
-			return func(result sshprotocol.OperationResult) { noReplyFinished <- result }, nil
+			return func(exitCode int, err error) { noReplyFinished <- finishedOperation{exitCode, err} }, nil
 		}
 		if operation.RequestType != "exec" {
-			return func(result sshprotocol.OperationResult) { deniedFinished <- result }, fmt.Errorf("denied by test policy")
+			return func(exitCode int, err error) { deniedFinished <- finishedOperation{exitCode, err} }, fmt.Errorf("denied by test policy")
 		}
-		return func(sshprotocol.OperationResult) {}, nil
+		return func(int, error) {}, nil
 	}
 
 	downstreamAddress := startProxySSHServer(t, connector, begin)
@@ -82,7 +82,7 @@ func TestProxyForwardsExecAndDeniesUnapprovedExtension(t *testing.T) {
 	}
 	select {
 	case result := <-deniedFinished:
-		if result.Err != nil || result.ExitCode != nil {
+		if result.err != nil || result.exitCode != 0 {
 			t.Fatalf("denied extension result = %+v", result)
 		}
 	case <-time.After(time.Second):
@@ -93,8 +93,8 @@ func TestProxyForwardsExecAndDeniesUnapprovedExtension(t *testing.T) {
 	}
 	select {
 	case result := <-noReplyFinished:
-		if result.Err != nil {
-			t.Fatalf("no-reply operation result error = %v", result.Err)
+		if result.err != nil {
+			t.Fatalf("no-reply operation result error = %v", result.err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no-reply operation did not finish")
@@ -111,6 +111,12 @@ func TestProxyForwardsExecAndDeniesUnapprovedExtension(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("authorized operations = %#v, want %#v", got, want)
 	}
+}
+
+// finishedOperation records the result one operation reported to the seam.
+type finishedOperation struct {
+	exitCode int
+	err      error
 }
 
 type connectionConnectorFunc func(ctx context.Context, tgt *target.Target) (*sshproxy.Connection, error)

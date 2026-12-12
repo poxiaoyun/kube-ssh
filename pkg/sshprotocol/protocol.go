@@ -2,7 +2,12 @@
 // shared operation lifecycle.
 package sshprotocol
 
-import cryptossh "golang.org/x/crypto/ssh"
+import (
+	"path"
+	"strings"
+
+	cryptossh "golang.org/x/crypto/ssh"
+)
 
 // SSH channel type identifiers shared by connection protocol adapters.
 const (
@@ -34,6 +39,20 @@ const (
 // SubsystemSFTP is the standard SSH file-transfer subsystem name.
 const SubsystemSFTP = "sftp"
 
+// IsSCPCommand reports whether one exec request runs the SCP transfer protocol.
+// The helper provides that protocol instead of the target's shell.
+func IsSCPCommand(argv []string) bool {
+	if len(argv) == 0 || path.Base(argv[0]) != "scp" {
+		return false
+	}
+	for _, arg := range argv[1:] {
+		if arg == "-t" || arg == "-f" || strings.HasPrefix(arg, "-t") || strings.HasPrefix(arg, "-f") {
+			return true
+		}
+	}
+	return false
+}
+
 // EnvironmentSSHAuthSock is the environment variable used by SSH agent forwarding.
 const EnvironmentSSHAuthSock = "SSH_AUTH_SOCK"
 
@@ -63,17 +82,12 @@ type Operation struct {
 	BindPort        uint32
 }
 
-// OperationResult reports the protocol-visible result of an operation.
-type OperationResult struct {
-	Err            error
-	ExitCode       *int
-	ActualBindPort *uint32
-}
+// FinishOperation closes a started operation lifecycle. exitCode is the
+// operation's process status when it has one; err reports the failure that
+// ended it.
+type FinishOperation func(exitCode int, err error)
 
-// FinishOperation closes a started operation lifecycle.
-type FinishOperation func(OperationResult)
-
-// BeginOperationFunc authorizes an operation before its external effect. When
-// an operation lifecycle was started, FinishOperation is returned even when
-// the operation is denied so the protocol can report its wire-level result.
+// BeginOperationFunc authorizes an operation before its external effect and
+// always returns a non-nil completion callback. The caller invokes it once
+// with the wire-level result, including when authorization is denied.
 type BeginOperationFunc func(operation Operation) (FinishOperation, error)

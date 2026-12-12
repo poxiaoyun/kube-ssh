@@ -4,14 +4,26 @@ package helper
 import (
 	"runtime"
 
+	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
 	"xiaoshiai.cn/kube-ssh/pkg/version"
 )
 
-const ProtocolVersion = "v2alpha1"
+// ProtocolVersion identifies the helper command and stream contract.
+const ProtocolVersion = protocol.Version
 
 const (
 	CommandVersion       = "version"
 	CommandExecExtension = "exec-extension"
+	// CommandSFTP serves SFTP over the helper's stdio.
+	CommandSFTP = "sftp"
+	// CommandSCP serves the legacy SCP protocol over the helper's stdio.
+	CommandSCP = "scp"
+	// CommandDial connects the helper's stdio to a TCP destination.
+	CommandDial = "dial"
+	// CommandAgent listens for forwarded SSH agent connections.
+	CommandAgent = "agent"
+	// CommandForward listens for forwarded TCP connections.
+	CommandForward = "forward"
 
 	CapabilityExecExtension = "exec-extension"
 )
@@ -44,5 +56,5 @@ func CurrentManifest() Manifest {
 
 // Capabilities returns an independent list of the helper's supported operations.
 func Capabilities() []string {
-	return []string{CapabilityExecExtension}
+	return []string{CapabilityExecExtension, CommandSFTP, CommandSCP, CommandDial, CommandAgent, CommandForward}
 }

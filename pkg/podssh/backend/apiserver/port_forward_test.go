@@ -190,7 +190,7 @@ func openAPIServerPortForward(t *testing.T, ctx context.Context, serve func(data
 		t.Fatal(err)
 	}
 	transport := apiserver.New(client, config, apiserver.Options{})
-	stream, err := transport.PortForward(ctx, backend.PodPortForwardRequest{
+	stream, err := transport.PortForward(ctx, backend.PortForwardRequest{
 		Target: podtarget.New("default", "app", "app"),
 		Port:   8080,
 	})

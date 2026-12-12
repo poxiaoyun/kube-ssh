@@ -8,6 +8,7 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
 	sshv1 "xiaoshiai.cn/kube-ssh/apis/ssh/v1"
+	"xiaoshiai.cn/kube-ssh/pkg/authn"
 )
 
 func TestAuthenticatorMatchesPasswordToken(t *testing.T) {
@@ -21,11 +22,11 @@ func TestAuthenticatorMatchesPasswordToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AuthenticateBasic() error = %v", err)
 	}
-	if info.User.Name != "alice" || info.Method != "crd-password" {
+	if info.User.Name != "alice" || info.Method != authn.MethodAccessPassword {
 		t.Fatalf("info = %#v", info)
 	}
-	if GetExtra(info.Extra, ExtraAccessNamespace) != "default" || GetExtra(info.Extra, ExtraAccessName) != "notebook" {
-		t.Fatalf("extra = %#v", info.Extra)
+	if info.AccessCredential != "alice" {
+		t.Fatalf("access credential = %q, want alice", info.AccessCredential)
 	}
 }
 
@@ -42,7 +43,7 @@ func TestAuthenticatorMatchesPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AuthenticatePublicKey() error = %v", err)
 	}
-	if info.User.Name != "alice" || info.Method != "crd-publickey" {
+	if info.User.Name != "alice" || info.Method != authn.MethodAccessPublicKey {
 		t.Fatalf("info = %#v", info)
 	}
 }
@@ -68,7 +69,7 @@ func TestAuthenticatorMatchesSecretRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AuthenticatePublicKey() error = %v", err)
 	}
-	if info.User.Name != "alice" || info.Method != "crd-publickey" {
+	if info.User.Name != "alice" || info.Method != authn.MethodAccessPublicKey {
 		t.Fatalf("info = %#v", info)
 	}
 }

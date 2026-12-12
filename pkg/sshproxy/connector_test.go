@@ -18,6 +18,7 @@ import (
 	types "k8s.io/apimachinery/pkg/types"
 	sshv1 "xiaoshiai.cn/kube-ssh/apis/ssh/v1"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
+	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
 func TestConnectorUsesGatewayPasswordAndPinnedHostKey(t *testing.T) {
@@ -72,7 +73,7 @@ func TestConnectorUsesGatewayPasswordAndPinnedHostKey(t *testing.T) {
 			access.Spec.Endpoints[0].Port = port
 			connector := sshproxy.NewConnector(source, time.Second)
 
-			connection, err := connector.Connect(context.Background(), sshproxy.NewTarget(access, "main"))
+			connection, err := connector.Connect(context.Background(), target.NewExternal(access.Namespace, access.Name, "main", string(access.UID), access.Generation))
 			if err != nil {
 				t.Fatalf("Connect() error = %v", err)
 			}
@@ -86,7 +87,7 @@ func TestConnectorUsesGatewayPasswordAndPinnedHostKey(t *testing.T) {
 func TestConnectorRejectsChangedAccessBinding(t *testing.T) {
 	hostSigner := newSigner(t)
 	access := externalAccessFixture(hostSigner.PublicKey())
-	tgt := sshproxy.NewTarget(access, "main")
+	tgt := target.NewExternal(access.Namespace, access.Name, "main", string(access.UID), access.Generation)
 	access.Generation++
 	source := &connectorSource{access: access, secrets: map[string][]byte{}}
 	connector := sshproxy.NewConnector(source, time.Second)
@@ -155,7 +156,7 @@ func TestConnectorUsesGatewayPrivateKey(t *testing.T) {
 	access.Spec.Endpoints[0].Port = port
 	connector := sshproxy.NewConnector(source, time.Second)
 
-	connection, err := connector.Connect(context.Background(), sshproxy.NewTarget(access, "main"))
+	connection, err := connector.Connect(context.Background(), target.NewExternal(access.Namespace, access.Name, "main", string(access.UID), access.Generation))
 	if err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
@@ -176,7 +177,7 @@ func TestConnectorRejectsAddressOutsideDNSOrIP(t *testing.T) {
 	}
 	connector := sshproxy.NewConnector(source, time.Second)
 
-	if _, err := connector.Connect(context.Background(), sshproxy.NewTarget(access, "main")); err == nil {
+	if _, err := connector.Connect(context.Background(), target.NewExternal(access.Namespace, access.Name, "main", string(access.UID), access.Generation)); err == nil {
 		t.Fatal("Connect() error = nil, want invalid endpoint address error")
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	sshv1 "xiaoshiai.cn/kube-ssh/apis/ssh/v1"
-	"xiaoshiai.cn/kube-ssh/pkg/accesspolicy"
+	"xiaoshiai.cn/kube-ssh/pkg/target"
 	"xiaoshiai.cn/kube-ssh/pkg/wildcard"
 )
 
@@ -109,8 +109,8 @@ func positiveDuration(duration time.Duration) time.Duration {
 	return max(duration, 0)
 }
 
-func (s *gateway) resolveSessionPolicy(ctx context.Context, sshUser string, infoExtra map[string][]string) (effectiveSessionPolicy, error) {
-	access, err := s.sessionPolicyAccess(ctx, sshUser, infoExtra)
+func (s *gateway) resolveSessionPolicy(ctx context.Context, targetAccess *target.Access) (effectiveSessionPolicy, error) {
+	access, err := s.sessionPolicyAccess(ctx, targetAccess)
 	if err != nil {
 		return effectiveSessionPolicy{}, err
 	}
@@ -126,41 +126,9 @@ func stringAllowed(patterns []string, value string) bool {
 	return wildcard.MatchAny(patterns, value)
 }
 
-func (s *gateway) sessionPolicyAccess(ctx context.Context, sshUser string, infoExtra map[string][]string) (*sshv1.Access, error) {
-	if s.accessPolicy == nil {
-		return nil, nil
+func (s *gateway) sessionPolicyAccess(ctx context.Context, targetAccess *target.Access) (*sshv1.Access, error) {
+	if targetAccess.Namespace == "" || targetAccess.Name == "" {
+		return nil, fmt.Errorf("incomplete access identity")
 	}
-	namespace := firstExtraValue(infoExtra, accesspolicy.ExtraAccessNamespace)
-	name := firstExtraValue(infoExtra, accesspolicy.ExtraAccessName)
-	if namespace != "" || name != "" {
-		if namespace == "" || name == "" {
-			return nil, fmt.Errorf("incomplete access policy identity")
-		}
-		return s.accessPolicy.Get(ctx, namespace, name)
-	}
-	namespace, name, ok := parseAccessSSHUser(sshUser)
-	if !ok {
-		return nil, nil
-	}
-	access, err := s.accessPolicy.Get(ctx, namespace, name)
-	if err != nil {
-		return nil, nil
-	}
-	return access, nil
-}
-
-func parseAccessSSHUser(sshUser string) (string, string, bool) {
-	namespace, name, ok := strings.Cut(sshUser, ".")
-	if !ok || namespace == "" || name == "" {
-		return "", "", false
-	}
-	return namespace, name, true
-}
-
-func firstExtraValue(extra map[string][]string, key string) string {
-	values := extra[key]
-	if len(values) == 0 {
-		return ""
-	}
-	return values[0]
+	return s.accessPolicy.Get(ctx, targetAccess.Namespace, targetAccess.Name)
 }

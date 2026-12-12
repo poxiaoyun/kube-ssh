@@ -11,6 +11,7 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	sshv1 "xiaoshiai.cn/kube-ssh/apis/ssh/v1"
+	"xiaoshiai.cn/kube-ssh/pkg/accesspolicy"
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
@@ -41,7 +42,7 @@ func TestExternalTargetUsesSSHProtocolProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	access := &sshv1.Access{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nginx", UID: "uid", Generation: 1}}
-	tgt := sshproxy.NewTarget(access, "main")
+	tgt := target.NewExternal(access.Namespace, access.Name, "main", string(access.UID), access.Generation)
 	recorder := &eventRecorder{}
 	opts := NewDefaultOptions()
 	opts.ListenAddress = freeTCPAddress(t)
@@ -50,8 +51,16 @@ func TestExternalTargetUsesSSHProtocolProxy(t *testing.T) {
 	go func() {
 		errCh <- RunWithDependencies(ctx, opts, Dependencies{
 			Authenticator: authenticator,
-			Authorizer:    authz.AllowAll{},
+			Authorizer: authz.Chain{
+				accesspolicy.NewAuthorizer(accesspolicy.NewMemoryStore(access), accesspolicy.AuthorizerOptions{
+					Defaults: accesspolicy.CapabilityDefaults{
+						Allow: accessCapabilities(opts.Policy.Defaults.Capabilities),
+					},
+				}),
+				authz.AllowAll{},
+			},
 			Resolver:      &captureResolver{target: tgt},
+			AccessPolicy:  fakeAccessPolicyGetter{access: access},
 			SSHProxy:      connector,
 			AuditRecorder: recorder,
 		})

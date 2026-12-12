@@ -15,14 +15,9 @@ type PolicyLimits struct {
 	Capabilities             []Capability
 	LocalForwardDestinations []string
 	RemoteForwardBinds       []string
-	SkipAccess               bool
 }
 
 func (p PolicyLimits) Authorize(_ context.Context, req Request) (Decision, string, error) {
-	isAccess := len(req.AuthExtra["kube-ssh/access.name"]) > 0
-	if p.SkipAccess && isAccess {
-		return DecisionNoOpinion, "", nil
-	}
 	capability := Capability(req.Attributes.Action)
 	if !containsOrWildcard(p.Capabilities, capability) {
 		return DecisionDeny, "capability exceeds global policy limits", nil

@@ -10,7 +10,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	sshv1 "xiaoshiai.cn/kube-ssh/apis/ssh/v1"
 	"xiaoshiai.cn/kube-ssh/pkg/podtarget"
-	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 	"xiaoshiai.cn/kube-ssh/pkg/wildcard"
 )
@@ -27,202 +26,263 @@ type ContainerPolicy struct {
 	LimitMode   string
 }
 
-type accessLocator struct {
-	namespace string
-	access    string
-	pod       string
-	container string
+// ResolverOptions configures Access target resolution.
+type ResolverOptions struct {
+	Pods       PodLister
+	Containers ContainerPolicy
 }
 
-func NewResolver(store AccessGetter, pods PodLister, policies ...ContainerPolicy) *Resolver {
-	r := &Resolver{store: store, pods: pods, selector: newStrategySelector(), policy: ContainerPolicy{DefaultMode: "KubernetesDefault", LimitMode: "All"}}
-	if len(policies) > 0 {
-		r.policy = policies[0]
+// UserLocator is the parsed SSH username before any Access or Pod lookup.
+//
+// The no-~ form is ambiguous because an Access name may contain dots, so it
+// carries Access-name candidates in priority order: the complete name first,
+// then the last-dot container split. The ~ form fixes the Access name before
+// the tilde and parses the suffix as a Pod/container locator.
+type UserLocator struct {
+	Namespace string
+	// Accesses lists Access-name candidates in priority order.
+	Accesses []AccessCandidate
+	// Pod is the parsed explicit Pod suffix. Its Exact field is empty when the
+	// username has no ~ suffix.
+	Pod PodLocator
+}
+
+// AccessCandidate is one possible Access interpretation of the username after
+// the namespace. The complete name is tried before a split candidate.
+type AccessCandidate struct {
+	// Name is the complete Access name candidate.
+	Name string
+	// Container is the container selected by the last-dot split, empty for the
+	// complete-name candidate.
+	Container string
+}
+
+// PodLocator is the parsed explicit Pod suffix. An exact Pod name wins over
+// the last-dot Pod/container split because Pod names may contain dots.
+type PodLocator struct {
+	// Exact is the complete suffix, which may be an exact Pod name.
+	Exact string
+	// Pod and Container are the last-dot split candidate. Pod is empty when
+	// the suffix has no usable split.
+	Pod       string
+	Container string
+}
+
+func NewResolver(store AccessGetter, options ResolverOptions) *Resolver {
+	policy := options.Containers
+	if policy.DefaultMode == "" {
+		policy.DefaultMode = "KubernetesDefault"
 	}
-	return r
+	if policy.LimitMode == "" {
+		policy.LimitMode = "All"
+	}
+	return &Resolver{store: store, pods: options.Pods, selector: newStrategySelector(), policy: policy}
 }
 
 func (r *Resolver) Resolve(ctx context.Context, input target.ResolveInput) (*target.Target, error) {
-	locator, access, provided, err := resolveRequestedAccess(ctx, r.store, input.SSHUser, input.AuthExtra)
+	locator, ok := ParseUserLocator(input.SSHUser)
+	if !ok {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("target %q is not a valid Access locator", input.SSHUser))
+	}
+	access, container, provided, err := locateAccess(ctx, r.store, locator)
 	if err != nil {
 		return nil, err
 	}
 	if !provided {
-		return nil, target.ErrNotProvided
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("target %q does not name an Access", input.SSHUser))
 	}
 	if access.Spec.Type == sshv1.AccessTypeExternal {
-		if locator.pod != "" || locator.container != "" {
-			return nil, apierrors.NewBadRequest(fmt.Sprintf("External Access %s/%s does not accept a Pod suffix", locator.namespace, locator.access))
+		if locator.Pod.Exact != "" || container != "" {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("External Access %s/%s does not accept a Pod suffix", access.Namespace, access.Name))
 		}
 		selection, selected := r.selector.selectEndpoint(access, input)
 		if !selected {
-			return nil, apierrors.NewServiceUnavailable(fmt.Sprintf("access %s/%s has no external endpoints", locator.namespace, locator.access))
+			return nil, apierrors.NewServiceUnavailable(fmt.Sprintf("access %s/%s has no external endpoints", access.Namespace, access.Name))
 		}
-		tgt := sshproxy.NewTarget(access, selection.endpoint.Name)
 		context.AfterFunc(ctx, selection.release)
-		return tgt, nil
+		return target.NewExternal(access.Namespace, access.Name, selection.endpoint.Name, string(access.UID), access.Generation), nil
 	}
 	if !isPodAccess(access) {
-		return nil, apierrors.NewBadRequest(fmt.Sprintf("access %s/%s has unsupported type %q", locator.namespace, locator.access, access.Spec.Type))
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("access %s/%s has unsupported type %q", access.Namespace, access.Name, access.Spec.Type))
 	}
 	if r.pods == nil {
 		return nil, fmt.Errorf("access resolver requires a pod lister")
 	}
-	pods, err := r.pods.List(ctx, locator.namespace, access.Spec.Selector)
+	pods, err := r.pods.List(ctx, access.Namespace, access.Spec.Selector)
 	if err != nil {
 		return nil, err
 	}
-	if locator.pod != "" {
-		podName, explicitContainer, found := resolveExplicitPodLocator(pods, locator.pod)
+	podName := ""
+	requestedContainer := container
+	if locator.Pod.Exact != "" {
+		var found bool
+		podName, requestedContainer, found = resolvePodLocator(pods, locator.Pod)
 		if !found {
-			return nil, apierrors.NewServiceUnavailable(fmt.Sprintf("pod %q is not available through access %s/%s", locator.pod, locator.namespace, locator.access))
+			return nil, apierrors.NewServiceUnavailable(fmt.Sprintf("pod %q is not available through access %s/%s", locator.Pod.Exact, access.Namespace, access.Name))
 		}
-		locator.pod = podName
-		locator.container = explicitContainer
 	}
 	var selection podSelection
 	var selected bool
-	if locator.pod != "" {
-		selection, selected = r.selector.selectPodByName(access, pods, locator.pod)
+	if podName != "" {
+		selection, selected = r.selector.selectPodByName(access, pods, podName)
 	} else {
 		selection, selected = r.selector.selectPod(access, pods, input)
 	}
 	if !selected {
-		if locator.pod != "" {
-			return nil, apierrors.NewServiceUnavailable(fmt.Sprintf("pod %q is not available through access %s/%s", locator.pod, locator.namespace, locator.access))
+		if podName != "" {
+			return nil, apierrors.NewServiceUnavailable(fmt.Sprintf("pod %q is not available through access %s/%s", podName, access.Namespace, access.Name))
 		}
-		return nil, apierrors.NewServiceUnavailable(fmt.Sprintf("access %s/%s matched no available pods", locator.namespace, locator.access))
+		return nil, apierrors.NewServiceUnavailable(fmt.Sprintf("access %s/%s matched no available pods", access.Namespace, access.Name))
 	}
-	requestedContainer := locator.container
-	container, defaultContainer, err := podtarget.ResolveContainer(&selection.pod, locator.container)
+	resolvedContainer, defaultContainer, err := podtarget.ResolveContainer(&selection.pod, requestedContainer)
 	if err != nil {
 		selection.release()
 		return nil, err
 	}
-	credential := findCredential(access, GetExtra(input.AuthExtra, ExtraCredentialUser))
-	accessAllowed := podtarget.ContainerAllowed(r.policy.DefaultMode, requestedContainer != "", container, defaultContainer)
+	accessAllowed := podtarget.ContainerAllowed(r.policy.DefaultMode, requestedContainer != "", resolvedContainer, defaultContainer)
 	if len(access.Spec.Containers) > 0 {
-		accessAllowed = containerAllowed(access.Spec.Containers, container)
+		accessAllowed = containerAllowed(access.Spec.Containers, resolvedContainer)
 	}
-	if !accessAllowed || !podtarget.ContainerAllowed(r.policy.LimitMode, requestedContainer != "", container, defaultContainer) || (credential != nil && !containerAllowed(credential.Containers, container)) {
+	if !accessAllowed || !podtarget.ContainerAllowed(r.policy.LimitMode, requestedContainer != "", resolvedContainer, defaultContainer) {
 		selection.release()
-		return nil, apierrors.NewForbidden(sshv1.Resource("accesses"), locator.access, fmt.Errorf("container %q is not allowed by access %s/%s", container, locator.namespace, locator.access))
+		return nil, apierrors.NewForbidden(sshv1.Resource("accesses"), access.Name, fmt.Errorf("container %q is not allowed by access %s/%s", resolvedContainer, access.Namespace, access.Name))
 	}
-	tgt := podtarget.Bind(&selection.pod, container)
+	tgt := podtarget.Bind(target.Access{Namespace: access.Namespace, Name: access.Name}, &selection.pod, resolvedContainer)
 	context.AfterFunc(ctx, selection.release)
 	return tgt, nil
 }
 
-func resolveRequestedAccess(ctx context.Context, store AccessGetter, sshUser string, extra map[string][]string) (accessLocator, *sshv1.Access, bool, error) {
-	authNamespace := GetExtra(extra, ExtraAccessNamespace)
-	authName := GetExtra(extra, ExtraAccessName)
-	if authNamespace != "" || authName != "" {
-		if authNamespace == "" || authName == "" {
-			return accessLocator{}, nil, false, apierrors.NewBadRequest("authenticated access identity is incomplete")
-		}
-		locator, ok := parseAccessLocatorFor(sshUser, authNamespace, authName)
-		if !ok {
-			return accessLocator{}, nil, false, apierrors.NewBadRequest(fmt.Sprintf("target %q does not match authenticated access %s/%s", sshUser, authNamespace, authName))
-		}
-		access, err := store.Get(ctx, authNamespace, authName)
-		if err != nil {
-			if errors.Is(err, ErrAccessNotFound) {
-				return accessLocator{}, nil, false, nil
-			}
-			return accessLocator{}, nil, false, err
-		}
-		return locator, access, true, nil
+// Locate resolves the SSH username locator to the Access that owns it. The
+// gateway calls it before any credential is verified, so a locator that names
+// no Access fails as a generic authentication failure.
+func Locate(ctx context.Context, store AccessGetter, sshUser string) (target.Access, bool, error) {
+	locator, ok := ParseUserLocator(sshUser)
+	if !ok {
+		return target.Access{}, false, nil
 	}
-	return resolveAccessLocator(ctx, store, sshUser)
+	access, _, provided, err := locateAccess(ctx, store, locator)
+	if err != nil || !provided {
+		return target.Access{}, false, err
+	}
+	return target.Access{Namespace: access.Namespace, Name: access.Name}, true, nil
 }
 
-// resolveAccessLocator identifies the Access before credentials are checked.
-// An exact Access name wins; only when it does not exist is the final dot
-// interpreted as a container separator.
-func resolveAccessLocator(ctx context.Context, store AccessGetter, sshUser string) (accessLocator, *sshv1.Access, bool, error) {
+// ParseUserLocator parses the complete SSH username once.
+//
+// Grammar:
+//
+//	sshUser    = namespace "." remainder
+//	remainder  = access-name "~" pod-suffix
+//	           | access-name
+//	           | access-name "." container
+//	pod-suffix = pod-name
+//	           | pod-name "." container
+//
+// Every name is a non-empty dot-separated path: no leading, trailing, or
+// repeated dot. The parser does not apply Kubernetes label or length rules;
+// the Access and Pod lookups reject names that are not valid objects.
+//
+// The no-~ form is ambiguous because Access names may contain dots. For
+// "default.database.readonly" the complete remainder is the first Access-name
+// candidate; the last dot also yields Access "database" plus container
+// "readonly". locateAccess tries the complete name first, so an existing
+// Access "database.readonly" wins over an Access "database".
+//
+// The ~ form fixes the Access name before the tilde. The suffix is a Pod name
+// or "pod-name.container"; ParsePodLocator returns the complete Pod name
+// first and the last-dot split second, and resolvePodLocator tries them in
+// that order. Pod names may contain dots, so "~notebook.a.sidecar" prefers a
+// Pod named "notebook.a.sidecar" over Pod "notebook.a" plus container
+// "sidecar".
+//
+// Invalid structural forms (no dot, empty namespace or remainder, an empty or
+// repeated tilde, empty dot-separated segments) return false.
+func ParseUserLocator(sshUser string) (UserLocator, bool) {
 	namespace, remainder, ok := strings.Cut(sshUser, ".")
-	if !ok || namespace == "" || remainder == "" {
-		return accessLocator{}, nil, false, nil
+	if !ok || !validNamePath(namespace) || !validNamePath(remainder) {
+		return UserLocator{}, false
 	}
-	if name, pod, explicit := strings.Cut(remainder, "~"); explicit {
-		if name == "" || pod == "" {
-			return accessLocator{}, nil, false, nil
+	if name, suffix, explicit := strings.Cut(remainder, "~"); explicit {
+		if strings.Contains(suffix, "~") || !validNamePath(name) || !validNamePath(suffix) {
+			return UserLocator{}, false
 		}
-		access, err := store.Get(ctx, namespace, name)
+		pod, ok := ParsePodLocator(suffix)
+		if !ok {
+			return UserLocator{}, false
+		}
+		return UserLocator{
+			Namespace: namespace,
+			Accesses:  []AccessCandidate{{Name: name}},
+			Pod:       pod,
+		}, true
+	}
+	locator := UserLocator{
+		Namespace: namespace,
+		Accesses:  []AccessCandidate{{Name: remainder}},
+	}
+	idx := strings.LastIndexByte(remainder, '.')
+	if idx > 0 && idx < len(remainder)-1 {
+		locator.Accesses = append(locator.Accesses, AccessCandidate{
+			Name:      remainder[:idx],
+			Container: remainder[idx+1:],
+		})
+	}
+	return locator, true
+}
+
+// ParsePodLocator parses the explicit Pod suffix in one pass. An exact Pod
+// name always wins; the last dot is the fallback Pod/container boundary.
+func ParsePodLocator(suffix string) (PodLocator, bool) {
+	if !validNamePath(suffix) {
+		return PodLocator{}, false
+	}
+	locator := PodLocator{Exact: suffix}
+	if idx := strings.LastIndexByte(suffix, '.'); idx > 0 && idx < len(suffix)-1 {
+		locator.Pod = suffix[:idx]
+		locator.Container = suffix[idx+1:]
+	}
+	return locator, true
+}
+
+// validNamePath reports whether value is a dot-separated sequence of non-empty
+// segments. Kubernetes label and length rules remain the lookup's concern.
+func validNamePath(value string) bool {
+	return value != "" && !strings.HasPrefix(value, ".") && !strings.HasSuffix(value, ".") && !strings.Contains(value, "..")
+}
+
+// locateAccess tries the parsed Access-name candidates in order. The complete
+// name wins over the last-dot container split.
+func locateAccess(ctx context.Context, store AccessGetter, locator UserLocator) (*sshv1.Access, string, bool, error) {
+	for _, candidate := range locator.Accesses {
+		access, err := store.Get(ctx, locator.Namespace, candidate.Name)
 		if err != nil {
 			if errors.Is(err, ErrAccessNotFound) {
-				return accessLocator{}, nil, false, nil
+				continue
 			}
-			return accessLocator{}, nil, false, err
+			return nil, "", false, err
 		}
-		return accessLocator{namespace: namespace, access: name, pod: pod}, access, true, nil
+		return access, candidate.Container, true, nil
 	}
-	access, err := store.Get(ctx, namespace, remainder)
-	if err != nil {
-		if errors.Is(err, ErrAccessNotFound) {
-			return resolveAccessContainerLocator(ctx, store, namespace, remainder)
-		}
-		return accessLocator{}, nil, false, err
-	}
-	return accessLocator{namespace: namespace, access: remainder}, access, true, nil
+	return nil, "", false, nil
 }
 
-func resolveAccessContainerLocator(ctx context.Context, store AccessGetter, namespace, remainder string) (accessLocator, *sshv1.Access, bool, error) {
-	idx := strings.LastIndexByte(remainder, '.')
-	if idx <= 0 || idx == len(remainder)-1 {
-		return accessLocator{}, nil, false, nil
-	}
-	name, container := remainder[:idx], remainder[idx+1:]
-	access, err := store.Get(ctx, namespace, name)
-	if err != nil {
-		if errors.Is(err, ErrAccessNotFound) {
-			return accessLocator{}, nil, false, nil
-		}
-		return accessLocator{}, nil, false, err
-	}
-	return accessLocator{namespace: namespace, access: name, container: container}, access, true, nil
-}
-
-func parseAccessLocatorFor(sshUser, namespace, name string) (accessLocator, bool) {
-	prefix := namespace + "." + name
-	switch {
-	case sshUser == prefix:
-		return accessLocator{namespace: namespace, access: name}, true
-	case strings.HasPrefix(sshUser, prefix+"~"):
-		pod := strings.TrimPrefix(sshUser, prefix+"~")
-		return accessLocator{namespace: namespace, access: name, pod: pod}, pod != ""
-	case strings.HasPrefix(sshUser, prefix+"."):
-		container := strings.TrimPrefix(sshUser, prefix+".")
-		return accessLocator{namespace: namespace, access: name, container: container}, container != "" && !strings.Contains(container, ".")
-	default:
-		return accessLocator{}, false
-	}
-}
-
-// resolveExplicitPodLocator interprets an explicit locator against active Pods
-// already selected by the Access. An exact Pod name wins; otherwise the final
-// dot separates the Pod and container names.
-func resolveExplicitPodLocator(pods []corev1.Pod, locator string) (string, string, bool) {
+// resolvePodLocator resolves the parsed Pod suffix against active Pods already
+// selected by the Access.
+func resolvePodLocator(pods []corev1.Pod, locator PodLocator) (string, string, bool) {
 	active := activePods(pods)
-	for i := range active {
-		if active[i].Name == locator {
-			return locator, "", true
+	if locator.Exact != "" {
+		for i := range active {
+			if active[i].Name == locator.Exact {
+				return locator.Exact, "", true
+			}
 		}
 	}
-	pod, container, ok := strings.Cut(locator, ".")
-	if !ok || pod == "" || container == "" {
-		return "", "", false
-	}
-	if strings.Contains(container, ".") {
-		idx := strings.LastIndex(locator, ".")
-		pod, container = locator[:idx], locator[idx+1:]
-	}
-	if pod == "" || container == "" {
+	if locator.Pod == "" {
 		return "", "", false
 	}
 	for i := range active {
-		if active[i].Name == pod {
-			return pod, container, true
+		if active[i].Name == locator.Pod {
+			return locator.Pod, locator.Container, true
 		}
 	}
 	return "", "", false

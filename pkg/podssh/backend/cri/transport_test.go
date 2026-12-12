@@ -36,6 +36,7 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
 	"xiaoshiai.cn/kube-ssh/pkg/podtarget"
+	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
 func TestExecRejectsReplacedPod(t *testing.T) {
@@ -51,7 +52,7 @@ func TestExecRejectsReplacedPod(t *testing.T) {
 		Spec:       corev1.PodSpec{NodeName: "node-a"},
 		Status:     corev1.PodStatus{HostIP: "10.0.0.2"},
 	}
-	bound := podtarget.Bind(old, "app")
+	bound := podtarget.Bind(target.Access{Namespace: "default", Name: "access"}, old, "app")
 	if tgt.String() != bound.String() {
 		t.Fatalf("test targets differ: %s != %s", tgt.String(), bound.String())
 	}
@@ -84,7 +85,7 @@ func TestExecRejectsUnavailablePod(t *testing.T) {
 				Status:     corev1.PodStatus{Phase: phase, HostIP: "10.0.0.2"},
 			}
 			transport := newTransport(t, fake.NewSimpleClientset(pod))
-			_, err := transport.Exec(context.Background(), backend.ExecRequest{Target: podtarget.Bind(pod, "app")})
+			_, err := transport.Exec(context.Background(), backend.ExecRequest{Target: podtarget.Bind(target.Access{Namespace: "default", Name: "access"}, pod, "app")})
 			if !apierrors.IsServiceUnavailable(err) {
 				t.Fatalf("Exec() error = %v, want ServiceUnavailable", err)
 			}
@@ -310,7 +311,7 @@ func openNodePortForward(t *testing.T, ctx context.Context, serve func(data, err
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := transport.PortForward(ctx, backend.PodPortForwardRequest{Target: podtarget.Bind(pod, "app"), Port: 8080})
+	stream, err := transport.PortForward(ctx, backend.PortForwardRequest{Target: podtarget.Bind(target.Access{Namespace: "default", Name: "access"}, pod, "app"), Port: 8080})
 	if err != nil {
 		t.Fatalf("PortForward(): %v", err)
 	}

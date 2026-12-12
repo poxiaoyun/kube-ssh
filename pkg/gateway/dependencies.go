@@ -21,7 +21,6 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/apiserver"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
-	"xiaoshiai.cn/kube-ssh/pkg/podtarget"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 	"xiaoshiai.cn/kube-ssh/pkg/version"
@@ -32,8 +31,10 @@ const nodeIPPlaceholder = "{NodeIP}"
 // Dependencies are the runtime collaborators built from raw Options.
 //
 // The SSH login path is intentionally staged:
+//   - The gateway locates the Access named by the SSH username before any
+//     credential is verified.
 //   - Authenticator validates credentials and returns caller identity.
-//   - Resolver maps the authenticated connection to one connection target.
+//   - Resolver maps the located Access to one connection target.
 //   - Authorizer checks each shell/exec/SFTP/forward operation.
 //   - A resolved target selects either the Pod backend or
 //     SSHProxy for complete upstream SSH proxying.
@@ -53,9 +54,10 @@ type Dependencies struct {
 	Metrics       metrics.Recorder
 }
 
-// Validate checks the collaborators required to authenticate, resolve, authorize,
-// and audit connections. Start, Stop, Metrics, and target-specific adapters are
-// optional; an adapter is needed only when its target kind is selected.
+// Validate checks the collaborators required to locate an Access, authenticate,
+// resolve, authorize, and audit connections. Start, Stop, Metrics, and
+// target-specific adapters are optional; an adapter is needed only when its
+// target kind is selected.
 func (d Dependencies) Validate() error {
 	if d.Authenticator == nil {
 		return fmt.Errorf("authenticator is required")
@@ -65,6 +67,9 @@ func (d Dependencies) Validate() error {
 	}
 	if d.Resolver == nil {
 		return fmt.Errorf("resolver is required")
+	}
+	if d.AccessPolicy == nil {
+		return fmt.Errorf("access policy is required")
 	}
 	if d.AuditRecorder == nil {
 		return fmt.Errorf("audit recorder is required")
@@ -101,10 +106,6 @@ func buildDependencies(ctx context.Context, opts *Options) (Dependencies, error)
 	if err != nil {
 		return Dependencies{}, err
 	}
-	directResolver := accessRuntime.directResolver
-	if directResolver == nil {
-		directResolver = podtarget.NewUsernameResolver()
-	}
 	auditRecorder := audit.NewAsyncRecorder(audit.NewStdoutSink(nil), opts.Audit.QueueSize, metricsRecorder.AuditDelivery)
 	return Dependencies{
 		Start: accessRuntime.start,
@@ -119,11 +120,7 @@ func buildDependencies(ctx context.Context, opts *Options) (Dependencies, error)
 		},
 		Authenticator: authenticator,
 		Authorizer:    authorizer,
-		Resolver: podtarget.NewBindingResolver(buildResolver(accessRuntime.resolver, directResolver), podtarget.ResolverOptions{
-			Pods:                 accesspolicy.NewKubernetesPodLister(kubeClient),
-			DefaultContainerMode: opts.Policy.Defaults.ContainerMode,
-			LimitContainerMode:   opts.Policy.Limits.ContainerMode,
-		}),
+		Resolver:      accessRuntime.resolver,
 		AccessPolicy:  accessRuntime.accessPolicy,
 		PodBackend:    podBackend,
 		SSHProxy:      accessRuntime.sshProxy,
@@ -192,6 +189,9 @@ func advertisedAccessEndpoints(addresses []string) ([]sshv1.AccessStatusEndpoint
 }
 
 func buildAuthenticator(opts *Options, accessAuthenticator authn.SSHAuthenticator) (authn.SSHAuthenticator, error) {
+	if accessAuthenticator == nil {
+		return nil, fmt.Errorf("access authenticator is required")
+	}
 	authenticators := []authn.SSHAuthenticator{}
 	staticPublicKey, err := authn.NewStaticPublicKeyAuthenticator(opts.Authentication.AuthorizedKeys)
 	if err != nil {
@@ -203,9 +203,7 @@ func buildAuthenticator(opts *Options, accessAuthenticator authn.SSHAuthenticato
 		return nil, err
 	}
 	authenticators = append(authenticators, staticPassword)
-	if accessAuthenticator != nil {
-		authenticators = append(authenticators, accessAuthenticator)
-	}
+	authenticators = append(authenticators, accessAuthenticator)
 	if opts.Authentication.Webhook.Enabled() {
 		webhookAuthenticator, err := authn.NewWebhookAuthenticator(opts.Authentication.Webhook)
 		if err != nil {
@@ -217,15 +215,6 @@ func buildAuthenticator(opts *Options, accessAuthenticator authn.SSHAuthenticato
 		authenticators = append(authenticators, authn.Anonymous{})
 	}
 	return authn.NewChain(authenticators...), nil
-}
-
-func buildResolver(accessResolver, directResolver target.Resolver) target.Resolver {
-	resolvers := target.Chain{}
-	if accessResolver != nil {
-		resolvers = append(resolvers, accessResolver)
-	}
-	resolvers = append(resolvers, directResolver, target.HintResolver{})
-	return resolvers
 }
 
 func buildAuthorizer(opts *Options, kubeClient kubernetes.Interface, accessAuthorizer authz.Authorizer) (authz.Authorizer, error) {
@@ -275,21 +264,11 @@ func withPolicyGuards(opts *Options, next authz.Authorizer) (authz.Authorizer, e
 	if err != nil {
 		return nil, err
 	}
-	defaults, err := parseCapabilities(opts.Policy.Defaults.Capabilities)
-	if err != nil {
-		return nil, err
-	}
 	return &policyGuardedAuthorizer{chain: authz.Chain{
 		authz.PolicyLimits{
 			Capabilities:             limits,
 			LocalForwardDestinations: opts.Policy.Limits.LocalForwardDestinations,
 			RemoteForwardBinds:       opts.Policy.Limits.RemoteForwardBinds,
-		},
-		authz.PolicyLimits{
-			Capabilities:             defaults,
-			LocalForwardDestinations: opts.Policy.Defaults.LocalForwardDestinations,
-			RemoteForwardBinds:       opts.Policy.Defaults.RemoteForwardBinds,
-			SkipAccess:               true,
 		},
 		next,
 	}}, nil
@@ -310,7 +289,7 @@ func buildMetrics(opts *Options) metrics.Recorder {
 }
 
 func buildPodBackend(opts *Options, kubeClient kubernetes.Interface, restConfig *rest.Config, recorder metrics.Recorder) (backend.Backend, error) {
-	var transport backend.Transport
+	var transport backend.Backend
 	switch opts.PodSSH.Transport {
 	case PodSSHTransportCRI:
 		criTransport, err := cri.New(kubeClient, cri.NodeOptions{
@@ -328,7 +307,7 @@ func buildPodBackend(opts *Options, kubeClient kubernetes.Interface, restConfig 
 	default:
 		return nil, fmt.Errorf("pod SSH transport %q is invalid; use apiserver or cri", opts.PodSSH.Transport)
 	}
-	return backend.WithMetrics(backend.NewExecutor(transport), recorder), nil
+	return backend.WithMetrics(transport, recorder), nil
 }
 
 func parseCapabilities(values []string) ([]authz.Capability, error) {

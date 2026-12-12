@@ -1,17 +1,12 @@
 # podssh/backend/helper
 
-This package owns the trusted built-in extension core and external extension
-hosting. The helper runs in the target container. Its built-in core provides
-SFTP, SCP, container-network dialing, remote forwarding, and agent forwarding.
-External entries under the configured extension roots run as child processes.
-The extension wire protocol and client/server live in the `extension-protocol` module.
+The helper runs inside the target container. Its `scp`, `sftp`, and `dial`
+commands use stdio directly. `agent` and `forward` run one listener each and use
+yamux over stdio to relay accepted connections. See the
+[wire contract](../../../../extension-protocol/PROTOCOL.md).
 
-`RunExecExtension` resolves one entry under the configured extension roots,
-starts it in its own process group with `Pdeathsig`, forwards stdin/stdout, and
-stops the group with SIGTERM followed by SIGKILL after the grace period.
-`--kind builtins --name core` runs `ServeBuiltin` in-process instead.
-
-`RunSFTP`, `RunSCP`, and `RunDial` operate on one bidirectional stream and are
-called by the built-in core. Closing the stream must unblock pending reads and
-writes so cancellation stops protocol work. `RunExecExtension` takes ownership
-of the helper stdio streams.
+`exec-extension` resolves an external entry under the configured roots and
+passes through the byte streams. The gateway and external entry exchange the
+mode handshake directly; the helper does not interpret it. The helper starts
+the entry in its own process group and sends SIGTERM followed by SIGKILL after
+the grace period when the operation is canceled.

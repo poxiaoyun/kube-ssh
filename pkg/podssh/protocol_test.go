@@ -19,13 +19,19 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
+// operationOutcome records the result one operation reported to the seam.
+type operationOutcome struct {
+	exitCode int
+	err      error
+}
+
 func TestProtocolExecutesPodSession(t *testing.T) {
 	executor := &execBackend{}
 	operations := make(chan sshprotocol.Operation, 1)
-	results := make(chan sshprotocol.OperationResult, 1)
+	results := make(chan operationOutcome, 1)
 	address := startPodSSHServer(t, executor, func(operation sshprotocol.Operation) (sshprotocol.FinishOperation, error) {
 		operations <- operation
-		return func(result sshprotocol.OperationResult) { results <- result }, nil
+		return func(exitCode int, err error) { results <- operationOutcome{exitCode, err} }, nil
 	})
 	client, err := cryptossh.Dial("tcp", address, &cryptossh.ClientConfig{
 		User:            "default.notebook",
@@ -62,7 +68,7 @@ func TestProtocolExecutesPodSession(t *testing.T) {
 		t.Fatalf("operation = %+v", operation)
 	}
 	result := <-results
-	if result.Err != nil || result.ExitCode == nil || *result.ExitCode != 0 {
+	if result.err != nil || result.exitCode != 0 {
 		t.Fatalf("result = %+v", result)
 	}
 }

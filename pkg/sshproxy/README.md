@@ -2,7 +2,8 @@
 
 `sshproxy` resolves an External Access target and establishes its upstream
 SSH transport. Construct a `Connector` with an Access/Secret `Source` and a
-connection timeout, then call `Connect` with a target produced by `NewTarget`.
+connection timeout, then call `Connect` with an External target built by
+`target.NewExternal`.
 The upstream SSH server may run in a Pod, elsewhere in the cluster, or on any
 reachable host; its topology does not change the connector contract.
 

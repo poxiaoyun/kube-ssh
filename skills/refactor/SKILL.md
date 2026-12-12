@@ -41,7 +41,6 @@ dependency direction, or the canonical flow.
 | Split `pkg/extension` | Keep the wire format and stream helpers in `extension`; move the gateway client, extension server, directory resolver, and gateway guardrails to separate packages so the extension client/server does not import gateway protocol packages. |
 | Unify capability names | Choose `apis/ssh/v1.Capability` or a neutral constants package; make `pkg/authz` and `pkg/accesspolicy` read that one representation. |
 | Deduplicate extension defaults | Define max outbound streams, start timeout, grace period, and environment allowlist in one owner; gateway configuration and `podssh` read the same values. |
-| Remove `accesspolicy` → `sshproxy` | Move External target construction to a target-owned constructor, or inject a target factory from `gateway`; policy keeps no adapter import. |
 | Deduplicate helper startup | Extract the pipe, goroutine, stderr buffer, and terminal result from `startHelperSession` and `Executor.Extension` into one helper-process launcher; keep the SPDY client and extension client wrappers thin. |
 | Split session behavior | Keep `podssh.serverSession` as the owner; separate request handling, environment merge, extension routing, and channel proxying into focused files with their tests. |
 

@@ -73,6 +73,19 @@ func TestPolicyCacheRejectsCredentialMaterialSharedByIdentitiesWithinAccess(t *t
 	}
 }
 
+func TestPolicyCacheRejectsDuplicateCredentialUsername(t *testing.T) {
+	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"first"}}, time.Unix(10, 0))
+	access.Spec.Credentials = append(access.Spec.Credentials, sshv1.AccessCredential{
+		Username:  "alice",
+		Passwords: []string{"second"},
+	})
+	policyCache := newTestPolicyCache(t, "", []*sshv1.Access{access}, nil)
+
+	if _, err := policyCache.MatchPassword(context.Background(), "default.notebook", "second"); err == nil {
+		t.Fatal("MatchPassword() error = nil, want duplicate username error")
+	}
+}
+
 func TestPolicyCachePrefersExactDottedAccessName(t *testing.T) {
 	prefix := accessFixture("default", "database", "prefix-user", sshv1.AccessCredential{Passwords: []string{"prefix-token"}}, time.Unix(10, 0))
 	exact := accessFixture("default", "database.readonly", "exact-user", sshv1.AccessCredential{Passwords: []string{"exact-token"}}, time.Unix(20, 0))

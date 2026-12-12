@@ -79,6 +79,7 @@ login:
 .PHONY: test
 test:
 	go test ./...
+	cd extension-protocol && go test ./...
 
 BENCH ?= .
 BENCHTIME ?= 3s

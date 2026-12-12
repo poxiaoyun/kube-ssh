@@ -17,25 +17,20 @@ import (
 	generatedclient "xiaoshiai.cn/kube-ssh/pkg/generated/clientset/versioned"
 	generatedinformers "xiaoshiai.cn/kube-ssh/pkg/generated/informers/externalversions"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/podtarget"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
 
 type accessPolicyRuntime struct {
-	start          func(context.Context) error
-	authenticator  authn.SSHAuthenticator
-	authorizer     authz.Authorizer
-	resolver       target.Resolver
-	directResolver target.Resolver
-	accessPolicy   accesspolicy.AccessGetter
-	sshProxy       sshproxy.ConnectionConnector
+	start         func(context.Context) error
+	authenticator authn.SSHAuthenticator
+	authorizer    authz.Authorizer
+	resolver      target.Resolver
+	accessPolicy  accesspolicy.AccessGetter
+	sshProxy      sshproxy.ConnectionConnector
 }
 
 func buildAccessPolicyRuntime(opts *Options, kubeClient kubernetes.Interface, restConfig *rest.Config, recorder metrics.Recorder) (accessPolicyRuntime, error) {
-	if !opts.AccessPolicy.Enabled {
-		return accessPolicyRuntime{}, nil
-	}
 	accessClient, err := generatedclient.NewForConfig(restConfig)
 	if err != nil {
 		return accessPolicyRuntime{}, err
@@ -156,18 +151,22 @@ func buildAccessPolicyRuntime(opts *Options, kubeClient kubernetes.Interface, re
 			return nil
 		},
 		authenticator: accesspolicy.WithAuthenticatorMetrics(accesspolicy.NewAuthenticator(policyCache), recorder),
-		authorizer: accesspolicy.WithAuthorizerMetrics(accesspolicy.NewAuthorizer(policyCache, accesspolicy.CapabilityDefaults{
-			Allow:                    accessCapabilities(opts.Policy.Defaults.Capabilities),
-			LocalForwardDestinations: opts.Policy.Defaults.LocalForwardDestinations,
-			RemoteForwardBinds:       opts.Policy.Defaults.RemoteForwardBinds,
+		authorizer: accesspolicy.WithAuthorizerMetrics(accesspolicy.NewAuthorizer(policyCache, accesspolicy.AuthorizerOptions{
+			Defaults: accesspolicy.CapabilityDefaults{
+				Allow:                    accessCapabilities(opts.Policy.Defaults.Capabilities),
+				LocalForwardDestinations: opts.Policy.Defaults.LocalForwardDestinations,
+				RemoteForwardBinds:       opts.Policy.Defaults.RemoteForwardBinds,
+			},
 		}), recorder),
-		resolver: accesspolicy.WithResolverMetrics(accesspolicy.NewResolver(policyCache, podLister, accesspolicy.ContainerPolicy{
-			DefaultMode: opts.Policy.Defaults.ContainerMode,
-			LimitMode:   opts.Policy.Limits.ContainerMode,
+		resolver: accesspolicy.WithResolverMetrics(accesspolicy.NewResolver(policyCache, accesspolicy.ResolverOptions{
+			Pods: podLister,
+			Containers: accesspolicy.ContainerPolicy{
+				DefaultMode: opts.Policy.Defaults.ContainerMode,
+				LimitMode:   opts.Policy.Limits.ContainerMode,
+			},
 		}), recorder),
-		directResolver: podtarget.NewUsernameResolver(),
-		accessPolicy:   policyCache,
-		sshProxy:       sshConnector,
+		accessPolicy: policyCache,
+		sshProxy:     sshConnector,
 	}, nil
 }
 

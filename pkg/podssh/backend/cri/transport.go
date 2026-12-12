@@ -192,7 +192,7 @@ func (t *Transport) ExecHelper(ctx context.Context, req backend.HelperExecReques
 }
 
 // PortForward opens a Pod-local port-forward through the target node.
-func (t *Transport) PortForward(ctx context.Context, req backend.PodPortForwardRequest) (ioproxy.HalfCloser, error) {
+func (t *Transport) PortForward(ctx context.Context, req backend.PortForwardRequest) (ioproxy.HalfCloser, error) {
 	location, err := t.locate(ctx, req.Target)
 	if err != nil {
 		return nil, err

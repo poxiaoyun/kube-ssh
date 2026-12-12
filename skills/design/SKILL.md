@@ -62,9 +62,6 @@ Known hotspots to inspect:
   the authoritative representation before adding a capability.
 - Gateway defaults and `podssh.ExtensionOptions.withDefaults` both define
   extension limits. Pick one default owner.
-- `pkg/accesspolicy` imports `pkg/sshproxy` to construct an External target.
-  Prefer a target constructor or an injected port over policy depending on an
-  adapter.
 - `pkg/podssh/session_handler.go` owns request decoding, environment merge,
   extension routing, and channel proxying. Keep the session as the owner, and
   separate the behaviors when the file obscures their contracts.

@@ -6,22 +6,21 @@
 
 - Add container extensions for Pod SSH. `kube-ssh-helper exec-extension` hosts
   executables from the extension roots and routes non-built-in session
-  requests, subsystems, and channels through one yamux protocol.
-- Add the standalone `extension-protocol` module with a binary channel protocol
-  and a high-level client/server API. Frames use variable-length integers and
-  TLV fields.
+  requests, subsystems, and channels to operation-scoped execs.
+- Share bounded stream prefixes and half-close adapters with external entries
+  through the standalone `extension-protocol` module.
+- Let external entries choose `stdio` or `yamux` with a `Hello`/`Mode`
+  handshake before any operation setup. Channels, requests, and subsystems can
+  use either mode; only `yamux` supports reverse channels.
 
 ### Changed
 
-- Route SFTP, SCP, local dialing, agent forwarding, and remote forwarding
-  through the helper's built-in extension core. These built-ins now use the
-  same yamux extension streams and reverse channel flow as external
-  extensions while keeping their own authorization capabilities.
-- Replace JSON extension control messages and stream headers with the binary
-  `extension-protocol` wire format. Extension callers use `Client`, `Request`, and
-  `OpenChannel` instead of encoding frames.
-- Bump the helper protocol to `v2alpha1`. The helper advertises only
-  `exec-extension`.
+- Execute SFTP, SCP, and non-loopback dialing directly over stdio. Reverse
+  forwarding uses one yamux session per operation. Local dial failures are
+  returned before SSH channel confirmation.
+- Bump the helper protocol to `v4alpha1`. External extension executables must
+  implement the new `Hello`/`Mode` handshake and the updated stream formats
+  when upgrading the gateway and helper.
 - Route Pod X11 forwarding through a container `requests/x11-req` extension and
   the `ssh_extension` capability. External Access continues to pass X11 through
   `ssh_extension`.
@@ -36,6 +35,16 @@
 - Move policy, authentication, authorization, Access policy, helper, and SSH
   proxy timeout defaults into the gateway binary. The chart only renders
   deployment-specific settings.
+- Make Access the only target source and always enable it. The gateway locates
+  the Access named by the SSH username before verifying a credential; a
+  username that names no Access fails as a generic authentication error.
+- Make Access `spec.credentials` optional. Static, webhook, and anonymous
+  identities can use an Access without local credentials under the gateway
+  default capabilities and the Access container constraints.
+- Always advertise the gateway-wide authentication methods from the `none`
+  probe. Access credential types no longer narrow the advertised list.
+- Reject duplicate credential usernames on the authentication path so the
+  Access credential selected for authorization is unambiguous.
 
 ### Removed
 
@@ -50,6 +59,10 @@
   layout.
 - Chart values for policy, authentication, authorization, Access policy,
   helper, external SSH timeout, metrics path, and node management port.
+- `--access-policy-enabled` and `ACCESS_POLICY_ENABLED`; the gateway always
+  watches Access.
+- The bare-Pod binding resolver and `target.Chain`; every resolved target now
+  comes from an Access.
 
 ## [1.1.0] - 2026-09-08
 

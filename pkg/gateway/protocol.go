@@ -2,9 +2,7 @@ package gateway
 
 import (
 	"fmt"
-	"path"
 	"strconv"
-	"strings"
 
 	"github.com/anmitsu/go-shlex"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
@@ -25,17 +23,16 @@ func (s *gateway) selectConnectionProtocol(ctx *connectionState, tgt *target.Tar
 			ctx,
 			tgt,
 			s.podBackend,
-			func(operation sshprotocol.Operation) (sshprotocol.FinishOperation, error) {
-				return s.beginConnectionOperation(ctx, operation)
-			},
+			s.connectionBeginOperation(ctx),
 			s.metrics,
 			policy.DefaultShell,
 			policy.envAllowed,
 			podssh.ExtensionOptions{
-				ExtensionRoots:     s.opts.Extension.ExtensionRoots,
-				EnvOverrides:       s.opts.Extension.EnvOverrides,
-				MaxOutboundStreams: s.opts.Extension.MaxOutboundStreams,
-				GracePeriod:        s.opts.Extension.GracePeriod,
+				ExtensionRoots:      s.opts.Extension.ExtensionRoots,
+				EnvOverrides:        s.opts.Extension.EnvOverrides,
+				MaxOutboundStreams:  s.opts.Extension.MaxOutboundStreams,
+				ListenerStopTimeout: s.opts.Extension.ListenerStopTimeout,
+				GracePeriod:         s.opts.Extension.GracePeriod,
 			},
 		), nil
 	case target.KindExternalSSH:
@@ -46,13 +43,19 @@ func (s *gateway) selectConnectionProtocol(ctx *connectionState, tgt *target.Tar
 			ctx,
 			tgt,
 			s.sshProxy,
-			func(operation sshprotocol.Operation) (sshprotocol.FinishOperation, error) {
-				return s.beginConnectionOperation(ctx, operation)
-			},
+			s.connectionBeginOperation(ctx),
 			policy.envAllowed,
 		), nil
 	default:
 		return nil, fmt.Errorf("target kind %q has no SSH protocol implementation", tgt.Kind)
+	}
+}
+
+// connectionBeginOperation authorizes each operation of one connection. A denied
+// operation returns the denial reason and a finish callback that records it.
+func (s *gateway) connectionBeginOperation(ctx *connectionState) sshprotocol.BeginOperationFunc {
+	return func(operation sshprotocol.Operation) (sshprotocol.FinishOperation, error) {
+		return s.beginConnectionOperation(ctx, operation)
 	}
 }
 
@@ -61,30 +64,25 @@ func (s *gateway) beginConnectionOperation(ctx *connectionState, operation sshpr
 	spec := connectionOperationSpec(sc, operation)
 	finish := s.startOperation(sc, spec)
 	reason, allowed := s.authorizeOperation(sc, spec)
-	complete := func(result sshprotocol.OperationResult) {
-		if result.Err != nil {
-			sc.audit.Fields["error"] = result.Err.Error()
-		}
-		if result.ExitCode != nil {
-			sc.audit.Fields["exit_code"] = strconv.Itoa(*result.ExitCode)
-			if !allowed {
-				finish(metrics.ResultDenied)
-				return
-			}
-			finish(resultFromExit(*result.ExitCode, result.Err))
-			return
-		}
-		if result.ActualBindPort != nil {
-			sc.audit.Fields["actual_port"] = strconv.FormatUint(uint64(*result.ActualBindPort), 10)
-		}
+	complete := func(exitCode int, err error) {
 		if !allowed {
+			// Pod shell, exec, SCP, and SFTP report denial as SSH exit status 1.
+			if spec.reportsExitStatus && sc.target.Kind == target.KindPod {
+				sc.audit.Fields["exit_code"] = "1"
+			}
 			finish(metrics.ResultDenied)
 			return
 		}
-		finish(resultFromError(result.Err))
+		if spec.reportsExitStatus {
+			sc.audit.Fields["exit_code"] = strconv.Itoa(exitCode)
+		}
+		if err != nil {
+			sc.audit.Fields["error"] = err.Error()
+		}
+		finish(metrics.Result(exitCode, err))
 	}
 	if !allowed {
-		return complete, fmt.Errorf("%s", reason)
+		return complete, fmt.Errorf("operation denied: %s", reason)
 	}
 	return complete, nil
 }
@@ -158,15 +156,7 @@ func connectionRemoteForwardOperationSpec(sc *operationContext, operation sshpro
 }
 
 func connectionAgentForwardOperationSpec(sc *operationContext) operationSpec {
-	return operationSpec{
-		name:       "agent_forward",
-		capability: authz.CapabilityAgentForward,
-		attrs: authz.Attributes{
-			Action:    string(authz.CapabilityAgentForward),
-			Resources: targetResources(*sc.target),
-			Path:      sc.target.String() + "/agent-forward",
-		},
-	}
+	return targetOperationSpec(*sc.target, "agent_forward", authz.CapabilityAgentForward, sc.target.String()+"/agent-forward", nil, nil)
 }
 
 func connectionSessionOperationSpec(tgt target.Target, requestType string, argv []string, command string) operationSpec {
@@ -175,7 +165,7 @@ func connectionSessionOperationSpec(tgt target.Target, requestType string, argv 
 	case sshprotocol.RequestShell:
 		capability = authz.CapabilityShell
 	case sshprotocol.RequestExec:
-		if isSCPCommand(argv) {
+		if sshprotocol.IsSCPCommand(argv) {
 			capability = authz.CapabilitySCP
 		}
 	}
@@ -187,28 +177,23 @@ func connectionSessionOperationSpec(tgt target.Target, requestType string, argv 
 	if command != "" {
 		extra["command"] = []string{command}
 	}
-	return operationSpec{
-		name:       name,
-		capability: capability,
-		attrs: authz.Attributes{
-			Action:    string(capability),
-			Resources: targetResources(tgt),
-			Path:      tgt.String(),
-			Extra:     extra,
-		},
-		auditFields: map[string]string{"command": command},
-	}
+	return targetOperationSpec(tgt, name, capability, tgt.String(), extra, map[string]string{"command": command})
 }
 
 func connectionSFTPOperationSpec(tgt target.Target) operationSpec {
+	return targetOperationSpec(tgt, "sftp", authz.CapabilitySFTP, tgt.String(), nil, nil)
+}
+
+// targetOperationSpec describes an operation whose resources are the target
+// itself. Operations that run a process report its exit status.
+func targetOperationSpec(tgt target.Target, name string, capability authz.Capability, path string, extra map[string][]string, auditFields map[string]string) operationSpec {
 	return operationSpec{
-		name:       "sftp",
-		capability: authz.CapabilitySFTP,
-		attrs: authz.Attributes{
-			Action:    string(authz.CapabilitySFTP),
-			Resources: targetResources(tgt),
-			Path:      tgt.String(),
-		},
+		name:        name,
+		capability:  capability,
+		attrs:       authz.Attributes{Action: string(capability), Resources: targetResources(tgt), Path: path, Extra: extra},
+		auditFields: auditFields,
+		reportsExitStatus: capability == authz.CapabilityShell || capability == authz.CapabilityExec ||
+			capability == authz.CapabilitySCP || capability == authz.CapabilitySFTP,
 	}
 }
 
@@ -217,19 +202,19 @@ func targetResources(tgt target.Target) []authz.AttributeResource {
 	for _, option := range tgt.Options {
 		resources = append(resources, authz.AttributeResource{Resource: option.Key, Name: option.Value})
 	}
-	return resources
-}
-
-func isSCPCommand(argv []string) bool {
-	if len(argv) == 0 || path.Base(argv[0]) != "scp" {
-		return false
-	}
-	for _, arg := range argv[1:] {
-		if arg == "-t" || arg == "-f" || strings.HasPrefix(arg, "-t") || strings.HasPrefix(arg, "-f") {
-			return true
+	if tgt.Access != nil && tgt.Access.Name != "" {
+		found := false
+		for _, resource := range resources {
+			if resource.Resource == "accesses" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			resources = append(resources, authz.AttributeResource{Resource: "accesses", Name: tgt.Access.Name})
 		}
 	}
-	return false
+	return resources
 }
 
 func connectionExtensionOperationSpec(sc *operationContext, operation sshprotocol.Operation) operationSpec {
@@ -245,18 +230,9 @@ func connectionExtensionOperationSpec(sc *operationContext, operation sshprotoco
 	add("channel_type", operation.ChannelType)
 	add("request_type", operation.RequestType)
 	add("subsystem", operation.Subsystem)
-	path := extensionOperationPath(sc.target.String(), operation)
-	return operationSpec{
-		name:       "ssh_extension",
-		capability: authz.CapabilitySSHExtension,
-		attrs: authz.Attributes{
-			Action:    string(authz.CapabilitySSHExtension),
-			Resources: targetResources(*sc.target),
-			Path:      path,
-			Extra:     extra,
-		},
-		auditFields: auditFields,
-	}
+	spec := targetOperationSpec(*sc.target, "ssh_extension", authz.CapabilitySSHExtension, extensionOperationPath(sc.target.String(), operation), extra, auditFields)
+	spec.reportsExitStatus = operation.RequestType == sshprotocol.RequestSubsystem
+	return spec
 }
 
 func extensionOperationPath(targetPath string, operation sshprotocol.Operation) string {

@@ -1,4 +1,5 @@
-// Package podtarget owns Kubernetes Pod target representation, resolution, and binding.
+// Package podtarget owns Kubernetes Pod target representation, binding, and
+// container selection.
 package podtarget
 
 import (
@@ -15,10 +16,6 @@ const (
 	OptionPods = "pods"
 	// OptionContainers is the Kubernetes container target option key.
 	OptionContainers = "containers"
-
-	runtimePodUID   = "pod.uid"
-	runtimeNodeName = "pod.nodeName"
-	runtimeHostIP   = "pod.hostIP"
 )
 
 // New constructs a logical Pod target.
@@ -33,19 +30,20 @@ func New(namespace, pod, container string) *target.Target {
 	return &target.Target{Kind: target.KindPod, Options: options}
 }
 
-// Bind constructs a target bound to one live Pod instance.
-func Bind(pod *corev1.Pod, container string) *target.Target {
+// Bind constructs a target bound to one live Pod instance and the Access that
+// produced it.
+func Bind(access target.Access, pod *corev1.Pod, container string) *target.Target {
 	tgt := New(pod.Namespace, pod.Name, container)
-	bind(tgt, pod)
-	return tgt
-}
-
-func bind(tgt *target.Target, pod *corev1.Pod) {
-	tgt.Runtime = map[string]string{
-		runtimePodUID:   string(pod.UID),
-		runtimeNodeName: pod.Spec.NodeName,
-		runtimeHostIP:   pod.Status.HostIP,
+	tgt.Access = &access
+	tgt.Pod = &target.PodBinding{
+		Namespace: pod.Namespace,
+		Pod:       pod.Name,
+		Container: container,
+		UID:       string(pod.UID),
+		NodeName:  pod.Spec.NodeName,
+		HostIP:    pod.Status.HostIP,
 	}
+	return tgt
 }
 
 // Reference is the logical namespace, Pod, and container address in a target.
@@ -77,11 +75,10 @@ type Binding struct {
 	HostIP   string
 }
 
-// BoundIdentity reads the runtime identity captured by Bind.
+// BoundIdentity reads the Pod identity captured by Bind.
 func BoundIdentity(tgt *target.Target) Binding {
-	return Binding{
-		UID:      tgt.Runtime[runtimePodUID],
-		NodeName: tgt.Runtime[runtimeNodeName],
-		HostIP:   tgt.Runtime[runtimeHostIP],
+	if tgt.Pod == nil {
+		return Binding{}
 	}
+	return Binding{UID: tgt.Pod.UID, NodeName: tgt.Pod.NodeName, HostIP: tgt.Pod.HostIP}
 }

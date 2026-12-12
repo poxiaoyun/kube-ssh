@@ -186,10 +186,10 @@ func TestAcquireHelperCopiesProbesVersionAndCaches(t *testing.T) {
 }
 
 func TestHelperCacheKeyUsesVersionIdentity(t *testing.T) {
-	tgt := podtarget.Bind(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nginx", UID: "uid-1"}}, "app")
+	tgt := podtarget.Bind(target.Access{Namespace: "default", Name: "access"}, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nginx", UID: "uid-1"}}, "app")
 	manifest := validHelperManifest()
 	key := helperCacheKey(tgt, manifest)
-	replacement := podtarget.Bind(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nginx", UID: "uid-2"}}, "app")
+	replacement := podtarget.Bind(target.Access{Namespace: "default", Name: "access"}, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nginx", UID: "uid-2"}}, "app")
 	if got := helperCacheKey(replacement, manifest); got == key {
 		t.Fatal("replacement Pod reused helper cache key")
 	}

@@ -37,6 +37,27 @@ func TestAccessStatusControllerReportsReadyTarget(t *testing.T) {
 	}
 }
 
+func TestAccessStatusControllerAllowsEmptyCredentials(t *testing.T) {
+	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{}, time.Unix(10, 0))
+	access.Spec.Credentials = nil
+	policyCache := newTestPolicyCache(t, "", []*sshv1.Access{access}, nil)
+	controller := NewAccessStatusController(
+		policyCache,
+		newTestInformerPodLister(t, readyPod("notebook-a", map[string]string{"app": "notebook"})),
+		policyCache.secretIndexer,
+		nil,
+		AccessStatusControllerOptions{Policy: ContainerPolicy{DefaultMode: "KubernetesDefault", LimitMode: "All"}},
+	)
+
+	status := controller.statusFor(context.Background(), access)
+	if got := conditionStatus(status.Conditions, sshv1.AccessConditionValid); got != metav1.ConditionTrue {
+		t.Fatalf("Valid condition = %s, want True", got)
+	}
+	if got := conditionStatus(status.Conditions, sshv1.AccessConditionReady); got != metav1.ConditionTrue {
+		t.Fatalf("Ready condition = %s, want True", got)
+	}
+}
+
 func TestAccessStatusControllerReportsConfiguredExternalEndpointReady(t *testing.T) {
 	hostKey := string(cryptossh.MarshalAuthorizedKey(testPublicKey(t)))
 	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))

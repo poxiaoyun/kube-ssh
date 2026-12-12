@@ -22,6 +22,6 @@ func (Anonymous) AuthenticatePublicKey(context.Context, string, ssh.PublicKey) (
 func anonymousInfo() *AuthenticateInfo {
 	return &AuthenticateInfo{
 		User:   UserInfo{Name: AnonymousUserName},
-		Method: "anonymous",
+		Method: MethodAnonymous,
 	}
 }

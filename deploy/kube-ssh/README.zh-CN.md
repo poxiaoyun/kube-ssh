@@ -49,8 +49,9 @@ kubeSsh:
     - --policy-default-idle-timeout=15m
 ```
 
-网关默认允许 `publickey` 和 `password`，每个 Access 再根据入站凭据类型（包含
-Secret 引用）收窄可用方式。只有公钥的 Access 不会提示输入密码，登录仍需匹配有效凭据。
+网关默认允许 `publickey` 和 `password`。`none` 探测对所有 SSH 用户名返回网关
+配置的方法，Access 的凭据类型不会收窄通告列表；只有用户名命中 Access 后才进行
+凭据匹配。
 
 升级时，将原 `authentication`、`authorization`、`policy`、`accessPolicy`、`helper`、
 `externalSSH` 和 `metrics.path` 中的自定义配置迁移到命令行参数。敏感值通过

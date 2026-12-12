@@ -14,9 +14,7 @@ import (
 
 func sessionTestClient(t *testing.T, executor backend.Backend) *ssh.Client {
 	t.Helper()
-	address := startPodSSHServer(t, executor, func(sshprotocol.Operation) (sshprotocol.FinishOperation, error) {
-		return func(sshprotocol.OperationResult) {}, nil
-	})
+	address := startPodSSHServer(t, executor, nil)
 	raw, err := net.DialTimeout("tcp", address, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +43,7 @@ func TestSessionWindowChangesBeforeExec(t *testing.T) {
 	if err := sess.RequestPty("xterm", 24, 80, ssh.TerminalModes{}); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		ok, err := sess.SendRequest(sshprotocol.RequestWindowChange, true, ssh.Marshal(struct{ W, H, PW, PH uint32 }{uint32(100 + i), 30, 0, 0}))
 		if err != nil || !ok {
 			t.Fatalf("window change %d blocked or rejected: %v, %v", i, ok, err)
@@ -74,6 +72,34 @@ func TestSessionRejectsMalformedExec(t *testing.T) {
 	}
 	if err := sess.Run("true"); err != nil {
 		t.Fatalf("valid exec after rejection: %v", err)
+	}
+}
+
+func TestSessionRejectsMalformedPTY(t *testing.T) {
+	client := sessionTestClient(t, &execBackend{})
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	valid := ssh.Marshal(struct {
+		Term                                   string
+		Width, Height, PixelWidth, PixelHeight uint32
+		Modes                                  string
+	}{"xterm", 80, 24, 0, 0, "\x00"})
+	for name, payload := range map[string][]byte{
+		"overflow":  {255, 255, 255, 255},
+		"truncated": valid[:len(valid)-1],
+		"trailing":  append(append([]byte(nil), valid...), 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if ok, err := sess.SendRequest(sshprotocol.RequestPTY, true, payload); err != nil || ok {
+				t.Fatalf("malformed PTY accepted: ok=%v, err=%v", ok, err)
+			}
+		})
+	}
+	if err := sess.RequestPty("xterm", 24, 80, ssh.TerminalModes{}); err != nil {
+		t.Fatalf("valid PTY after rejection: %v", err)
 	}
 }
 

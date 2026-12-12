@@ -19,7 +19,7 @@ import (
 )
 
 // PortForward opens one Kubernetes pods/portforward stream.
-func (t *Transport) PortForward(ctx context.Context, req backend.PodPortForwardRequest) (ioproxy.HalfCloser, error) {
+func (t *Transport) PortForward(ctx context.Context, req backend.PortForwardRequest) (ioproxy.HalfCloser, error) {
 	target, err := podtarget.Parse(req.Target)
 	if err != nil {
 		return nil, err
