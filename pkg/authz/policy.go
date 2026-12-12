@@ -15,9 +15,13 @@ type PolicyLimits struct {
 	Capabilities             []Capability
 	LocalForwardDestinations []string
 	RemoteForwardBinds       []string
+	SkipAccess               bool
 }
 
 func (p PolicyLimits) Authorize(_ context.Context, req Request) (Decision, string, error) {
+	if p.SkipAccess && req.AccessCredential != "" {
+		return DecisionNoOpinion, "", nil
+	}
 	capability := Capability(req.Attributes.Action)
 	if !containsOrWildcard(p.Capabilities, capability) {
 		return DecisionDeny, "capability exceeds global policy limits", nil

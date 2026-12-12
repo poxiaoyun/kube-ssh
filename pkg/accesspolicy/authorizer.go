@@ -46,18 +46,19 @@ func (a *Authorizer) Authorize(ctx context.Context, req authz.Request) (authz.De
 	if container != "" && !containerAllowed(access.Spec.Containers, container) {
 		return authz.DecisionDeny, "container not allowed", nil
 	}
-	capabilities := sshv1.CapabilityPolicy{}
-	if req.AccessCredential != "" {
-		credential := findCredential(access, req.AccessCredential)
-		if credential == nil {
-			return authz.DecisionDeny, "authenticated credential no longer exists", nil
-		}
-		if container != "" && !containerAllowed(credential.Containers, container) {
-			return authz.DecisionDeny, "container not allowed", nil
-		}
-		capabilities = credential.Capabilities
+	if req.AccessCredential == "" {
+		// Non-Access identities are constrained by the gateway policy guard;
+		// leave the terminal decision to later authorizers.
+		return authz.DecisionNoOpinion, "", nil
 	}
-	if allowed, reason := capabilityAllowed(capabilities, a.defaults, req.Attributes); !allowed {
+	credential := findCredential(access, req.AccessCredential)
+	if credential == nil {
+		return authz.DecisionDeny, "authenticated credential no longer exists", nil
+	}
+	if container != "" && !containerAllowed(credential.Containers, container) {
+		return authz.DecisionDeny, "container not allowed", nil
+	}
+	if allowed, reason := capabilityAllowed(credential.Capabilities, a.defaults, req.Attributes); !allowed {
 		return authz.DecisionDeny, reason, nil
 	}
 	return authz.DecisionAllow, "", nil

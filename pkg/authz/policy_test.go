@@ -23,3 +23,14 @@ func TestPolicyLimitsDenyCapabilityAndForwardDestination(t *testing.T) {
 		t.Fatalf("local forward decision = %q, want Deny", decision)
 	}
 }
+
+func TestPolicyLimitsSkipsAccessCredential(t *testing.T) {
+	policy := PolicyLimits{Capabilities: []Capability{CapabilityExec}, SkipAccess: true}
+	decision, _, _ := policy.Authorize(context.Background(), Request{
+		AccessCredential: "alice",
+		Attributes:       Attributes{Action: string(CapabilitySFTP)},
+	})
+	if decision != DecisionNoOpinion {
+		t.Fatalf("decision = %q, want NoOpinion", decision)
+	}
+}

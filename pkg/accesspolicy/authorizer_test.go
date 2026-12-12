@@ -106,3 +106,25 @@ func TestAuthorizerDeniesWithoutAccess(t *testing.T) {
 		t.Fatalf("decision = %q, want Deny", decision)
 	}
 }
+
+func TestAuthorizerNonAccessIdentityAbstains(t *testing.T) {
+	access := accessFixture("default", "notebook", "alice", sshv1.AccessCredential{Passwords: []string{"token"}}, time.Unix(10, 0))
+	access.Spec.Containers = []string{"app"}
+	authorizer := NewAuthorizer(NewMemoryStore(access), AuthorizerOptions{})
+	req := authz.Request{
+		Access: &target.Access{Namespace: access.Namespace, Name: access.Name},
+		Attributes: authz.Attributes{
+			Action:    string(authz.CapabilityExec),
+			Resources: []authz.AttributeResource{{Resource: "containers", Name: "app"}},
+		},
+	}
+	decision, _, err := authorizer.Authorize(context.Background(), req)
+	if err != nil || decision != authz.DecisionNoOpinion {
+		t.Fatalf("decision = %q, err = %v, want NoOpinion", decision, err)
+	}
+	req.Attributes.Resources[0].Name = "debug"
+	decision, _, err = authorizer.Authorize(context.Background(), req)
+	if err != nil || decision != authz.DecisionDeny {
+		t.Fatalf("decision = %q, err = %v, want Deny", decision, err)
+	}
+}

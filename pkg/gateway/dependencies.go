@@ -264,11 +264,21 @@ func withPolicyGuards(opts *Options, next authz.Authorizer) (authz.Authorizer, e
 	if err != nil {
 		return nil, err
 	}
+	defaults, err := parseCapabilities(opts.Policy.Defaults.Capabilities)
+	if err != nil {
+		return nil, err
+	}
 	return &policyGuardedAuthorizer{chain: authz.Chain{
 		authz.PolicyLimits{
 			Capabilities:             limits,
 			LocalForwardDestinations: opts.Policy.Limits.LocalForwardDestinations,
 			RemoteForwardBinds:       opts.Policy.Limits.RemoteForwardBinds,
+		},
+		authz.PolicyLimits{
+			Capabilities:             defaults,
+			LocalForwardDestinations: opts.Policy.Defaults.LocalForwardDestinations,
+			RemoteForwardBinds:       opts.Policy.Defaults.RemoteForwardBinds,
+			SkipAccess:               true,
 		},
 		next,
 	}}, nil

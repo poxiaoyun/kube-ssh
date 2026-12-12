@@ -10,11 +10,18 @@ import (
 
 func (f *Framework) InstallAccessCRD() {
 	f.T.Helper()
-	crdPath := filepath.Join("..", "deploy", "kube-ssh", "crds", "ssh.xiaoshiai.cn_accesses.yaml")
-	result := f.Kubectl("apply", "-f", crdPath)
-	if result.Code != 0 {
-		f.T.Fatalf("install Access CRD failed:\n%s", result.Dump())
+	if err := ensureAccessCRD(f.Kubeconfig); err != nil {
+		f.T.Fatal(err)
 	}
+}
+
+func ensureAccessCRD(kubeconfig string) error {
+	crdPath := filepath.Join("..", "deploy", "kube-ssh", "crds", "ssh.xiaoshiai.cn_accesses.yaml")
+	result := runE2ECommand(30*time.Second, "kubectl", []string{"apply", "-f", crdPath}, nil, map[string]string{"KUBECONFIG": kubeconfig})
+	if result.Code != 0 {
+		return fmt.Errorf("install Access CRD failed:\n%s", result.Dump())
+	}
+	return nil
 }
 
 func (f *Framework) WaitAccessReady(name string, timeout time.Duration) {

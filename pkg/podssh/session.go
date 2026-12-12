@@ -36,8 +36,11 @@ func (p *Protocol) handleSession(s *serverSession) int {
 	}
 	var runErr error
 	code, runErr = p.runSession(s, operation)
-	if runErr != nil && code == 0 {
-		code = 1
+	if runErr != nil {
+		s.writeError(s.pty != nil, runErr)
+		if code == 0 {
+			code = 1
+		}
 	}
 	finish(code, runErr)
 	return code

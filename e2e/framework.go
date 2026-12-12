@@ -133,6 +133,9 @@ func initE2ESuite() (suiteConfig, error) {
 			return config, err
 		}
 	}
+	if err := ensureAccessCRD(config.Kubeconfig); err != nil {
+		return config, err
+	}
 	if err := ensureDefaultFixture(config.Kubeconfig, config.Namespace); err != nil {
 		return config, err
 	}
@@ -289,6 +292,15 @@ spec:
   - name: hold
     port: 18081
     targetPort: 18081
+---
+apiVersion: ssh.xiaoshiai.cn/v1
+kind: Access
+metadata:
+  name: shell
+  namespace: %[1]s
+spec:
+  selector:
+    app: shell
 `, namespace)
 }
 
