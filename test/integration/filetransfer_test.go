@@ -1,6 +1,6 @@
-//go:build e2e
+//go:build integration
 
-package e2e
+package integration
 
 import (
 	"os"
@@ -21,11 +21,11 @@ func TestSCPUploadDownload(t *testing.T) {
 	}
 
 	remoteFile := f.RemotePath("scp.txt")
-	upload := f.SCP(local, user+"@kube-ssh-e2e:"+remoteFile)
+	upload := f.SCP(local, user+"@kube-ssh-integration:"+remoteFile)
 	if upload.Code != 0 {
 		t.Fatalf("scp upload failed:\n%s", upload.Dump())
 	}
-	download := f.SCP(user+"@kube-ssh-e2e:"+remoteFile, downloaded)
+	download := f.SCP(user+"@kube-ssh-integration:"+remoteFile, downloaded)
 	if download.Code != 0 {
 		t.Fatalf("scp download failed:\n%s", download.Dump())
 	}
@@ -49,7 +49,7 @@ func TestSCPRecursiveUploadDownload(t *testing.T) {
 	}
 
 	remoteRoot := f.RemotePath("scp-tree")
-	upload := f.SCP("-r", localRoot, user+"@kube-ssh-e2e:"+remoteRoot)
+	upload := f.SCP("-r", localRoot, user+"@kube-ssh-integration:"+remoteRoot)
 	if upload.Code != 0 {
 		t.Fatalf("scp recursive upload failed:\n%s", upload.Dump())
 	}
@@ -57,7 +57,7 @@ func TestSCPRecursiveUploadDownload(t *testing.T) {
 	if err := os.MkdirAll(downloadRoot, 0o755); err != nil {
 		t.Fatalf("create download dir: %v", err)
 	}
-	download := f.SCP("-r", user+"@kube-ssh-e2e:"+remoteRoot, downloadRoot)
+	download := f.SCP("-r", user+"@kube-ssh-integration:"+remoteRoot, downloadRoot)
 	if download.Code != 0 {
 		t.Fatalf("scp recursive download failed:\n%s", download.Dump())
 	}

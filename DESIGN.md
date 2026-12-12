@@ -1315,7 +1315,9 @@ pkg/
     informers/
     listers/
 deploy/
-e2e/
+test/
+  e2e/
+  integration/
 hack/
 examples/
 ```

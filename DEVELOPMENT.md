@@ -4,9 +4,9 @@
 
 - Go, using the version declared in `go.mod`
 - Docker with Buildx for multi-architecture image releases
-- Helm 3 for chart packaging and generated install manifests
-- Access to a Kubernetes cluster through the current kubeconfig for e2e tests
-- kind when running e2e tests in an ephemeral cluster
+- Helm 3 for chart packaging, generated install manifests, and deployment e2e
+- Access to a Kubernetes cluster through the current kubeconfig for integration tests
+- kind and rootful podman when running integration or e2e tests in an ephemeral cluster
 
 ## Build
 
@@ -32,6 +32,9 @@ make generate-install
 
 ## Test
 
+The test layers and what each one owns are described in
+[test/README.md](test/README.md).
+
 Run unit tests:
 
 ```bash
@@ -44,27 +47,41 @@ Run envtest for CRD schema and informer-backed runtime behavior:
 make test-envtest
 ```
 
-Run e2e tests against the current kubeconfig cluster:
+Run the integration suite (local gateway binary against kind):
+
+```bash
+make test-integration
+```
+
+Run the deployment e2e suite (Helm chart installed into kind):
 
 ```bash
 make test-e2e
 ```
 
-Run a focused e2e test:
+Run against an existing cluster instead of creating kind:
 
 ```bash
-make test-e2e FOCUS=TestAccessCRDAuthentication
+make test-integration-existing
+make test-e2e-existing
 ```
 
-Run e2e tests with kind:
+Run the local high-load stress profile:
 
 ```bash
-KUBE_SSH_E2E_USE_KIND=true make test-e2e
+make test-stress
+make test-stress STRESS_CLIENTS=200 STRESS_ITERATIONS=20 STRESS_ROUNDS=3
+```
+
+Run a focused integration test:
+
+```bash
+make test-integration FOCUS=TestAccessCRDAuthentication
 ```
 
 ## Benchmark
 
-Run the SSH server and audit benchmarks:
+Run the SSH server, audit, Access policy, and authentication benchmarks:
 
 ```bash
 make benchmark
@@ -92,6 +109,14 @@ the in-process SSH client when reading a profile:
 
 ```bash
 go tool pprof -tagfocus='side=server' /tmp/kube-ssh-cpu.out
+```
+
+Run the deployment e2e benchmark (kind + Helm release, including SFTP
+throughput):
+
+```bash
+make benchmark-e2e
+make benchmark-e2e E2E_BENCHTIME=5s
 ```
 
 ## Release

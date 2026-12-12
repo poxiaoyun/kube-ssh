@@ -11,9 +11,9 @@ CHART_DIR ?= deploy/kube-ssh
 HELM_OCI_REGISTRY ?= registry.xiaoshiai.cn
 REGISTRY_USERNAME ?=
 REGISTRY_PASSWORD ?=
-E2E_HELPER_GOOS ?= linux
-E2E_HELPER_GOARCH ?= $(shell go env GOARCH)
-E2E_HELPER ?= $(BIN_DIR)/e2e/kube-ssh-helper-$(E2E_HELPER_GOOS)-$(E2E_HELPER_GOARCH)
+INTEGRATION_HELPER_GOOS ?= linux
+INTEGRATION_HELPER_GOARCH ?= $(if $(KUBE_SSH_INTEGRATION_HELPER_GOARCH),$(KUBE_SSH_INTEGRATION_HELPER_GOARCH),$(shell go env GOARCH))
+INTEGRATION_HELPER ?= $(BIN_DIR)/integration/kube-ssh-helper-$(INTEGRATION_HELPER_GOOS)-$(INTEGRATION_HELPER_GOARCH)
 
 LDFLAGS += -w -s
 LDFLAGS += -X 'xiaoshiai.cn/kube-ssh/pkg/version.gitVersion=$(GIT_VERSION)'
@@ -87,21 +87,35 @@ BENCH_COUNT ?= 3
 BENCH_ARGS ?=
 .PHONY: benchmark
 benchmark:
-	go test ./pkg/gateway ./pkg/audit -run '^$$' -bench '$(BENCH)' -benchmem -benchtime=$(BENCHTIME) -count=$(BENCH_COUNT) $(BENCH_ARGS)
+	go test ./pkg/gateway ./pkg/audit ./pkg/accesspolicy ./pkg/authn -run '^$$' -bench '$(BENCH)' -benchmem -benchtime=$(BENCHTIME) -count=$(BENCH_COUNT) $(BENCH_ARGS)
+
+ENVTEST_K8S_VERSION ?= 1.37.0
+ENVTEST_BIN ?= $(BIN_DIR)/setup-envtest
+
+.PHONY: envtest
+envtest:
+	@mkdir -p $(BIN_DIR)
+	GOBIN=$(abspath $(BIN_DIR)) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.24.1
 
 .PHONY: test-envtest
-test-envtest:
-	go test -tags=envtest ./pkg/gateway -run Envtest -count=1 -v
+test-envtest: envtest
+	KUBEBUILDER_ASSETS="$$($(ENVTEST_BIN) use $(ENVTEST_K8S_VERSION) -p path)" go test -tags=envtest ./pkg/gateway -run Envtest -count=1 -v
 
-.PHONY: e2e-build
-e2e-build: build
-	@mkdir -p $(dir $(E2E_HELPER))
-	CGO_ENABLED=0 GOOS=$(E2E_HELPER_GOOS) GOARCH=$(E2E_HELPER_GOARCH) go build -ldflags="$(LDFLAGS)" -o $(E2E_HELPER) ./cmd/kube-ssh-helper
+.PHONY: integration-build
+integration-build: build
+	@mkdir -p $(dir $(INTEGRATION_HELPER))
+	CGO_ENABLED=0 GOOS=$(INTEGRATION_HELPER_GOOS) GOARCH=$(INTEGRATION_HELPER_GOARCH) go build -ldflags="$(LDFLAGS)" -o $(INTEGRATION_HELPER) ./cmd/kube-ssh-helper
 
+INTEGRATION_TIMEOUT ?= 10m
 E2E_TIMEOUT ?= 10m
 E2E_KIND_CREATE_TIMEOUT ?= 5m
+INTEGRATION_CLUSTER_NAME ?=
 E2E_CLUSTER_NAME ?=
-E2E_NODE_IMAGE ?= localhost/kube-ssh:e2e
+INTEGRATION_NODE_IMAGE ?= localhost/kube-ssh:integration
+E2E_IMAGE ?= localhost/kube-ssh:e2e
+E2E_BENCHTIME ?= 3s
+E2E_BENCH_PATTERN ?= .
+E2E_BENCH_ARGS ?=
 E2E_COUNT ?= 1
 E2E_TEST_ARGS ?=
 ifneq ($(FOCUS),)
@@ -111,31 +125,89 @@ ifneq ($(SKIP),)
 E2E_TEST_ARGS += -skip '$(SKIP)'
 endif
 
+.PHONY: test-integration
+test-integration: integration-build
+	INTEGRATION_TIMEOUT=$(INTEGRATION_TIMEOUT) \
+	E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) \
+	KUBE_SSH_INTEGRATION_CLUSTER_NAME=$(INTEGRATION_CLUSTER_NAME) \
+	E2E_COUNT=$(E2E_COUNT) \
+	./hack/test-integration-rootful.sh $(E2E_TEST_ARGS) $(TEST_ARGS)
+
+.PHONY: test-integration-existing
+test-integration-existing: integration-build
+	KUBE_SSH_INTEGRATION_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) go test -tags=integration ./test/integration -count=$(E2E_COUNT) -v -timeout=$(INTEGRATION_TIMEOUT) $(E2E_TEST_ARGS) $(TEST_ARGS)
+
+.PHONY: test-integration-node
+test-integration-node: integration-build
+	KUBE_SSH_INTEGRATION_NODE_IMAGE=$(INTEGRATION_NODE_IMAGE) \
+	INTEGRATION_TIMEOUT=$(INTEGRATION_TIMEOUT) \
+	E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) \
+	./hack/test-integration-rootful.sh -run 'TestNodeDataPlane'
+
+STRESS_CLIENTS ?= 100
+STRESS_ITERATIONS ?= 10
+STRESS_ROUNDS ?= 3
+STRESS_LOCAL_FORWARDS ?= 20
+STRESS_REMOTE_FORWARDS ?= 16
+STRESS_FORWARD_CONNECTIONS ?= 8
+STRESS_FORWARD_BYTES ?= 1048576
+
+.PHONY: test-stress
+test-stress: integration-build
+	INTEGRATION_TAGS='integration stress' \
+	INTEGRATION_TIMEOUT=$(INTEGRATION_TIMEOUT) \
+	E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) \
+	KUBE_SSH_INTEGRATION_CLUSTER_NAME=$(INTEGRATION_CLUSTER_NAME) \
+	E2E_COUNT=1 \
+	STRESS_CLIENTS=$(STRESS_CLIENTS) \
+	STRESS_ITERATIONS=$(STRESS_ITERATIONS) \
+	STRESS_ROUNDS=$(STRESS_ROUNDS) \
+	STRESS_LOCAL_FORWARDS=$(STRESS_LOCAL_FORWARDS) \
+	STRESS_REMOTE_FORWARDS=$(STRESS_REMOTE_FORWARDS) \
+	STRESS_FORWARD_CONNECTIONS=$(STRESS_FORWARD_CONNECTIONS) \
+	STRESS_FORWARD_BYTES=$(STRESS_FORWARD_BYTES) \
+	./hack/test-integration-rootful.sh -run '^TestStress'
+
 .PHONY: test-e2e
-test-e2e: e2e-build
+test-e2e: build-binary
 	E2E_TIMEOUT=$(E2E_TIMEOUT) \
 	E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) \
 	E2E_CLUSTER_NAME=$(E2E_CLUSTER_NAME) \
 	E2E_COUNT=$(E2E_COUNT) \
+	KUBE_SSH_E2E_IMAGE=$(E2E_IMAGE) \
 	./hack/test-e2e-rootful.sh $(E2E_TEST_ARGS) $(TEST_ARGS)
 
 .PHONY: test-e2e-existing
-test-e2e-existing: e2e-build
-	KUBE_SSH_E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) go test -tags=e2e ./e2e -count=$(E2E_COUNT) -v -timeout=$(E2E_TIMEOUT) $(E2E_TEST_ARGS) $(TEST_ARGS)
+test-e2e-existing:
+	KUBE_SSH_E2E_IMAGE=$(E2E_IMAGE) go test -tags=e2e ./test/e2e -count=$(E2E_COUNT) -v -timeout=$(E2E_TIMEOUT) $(E2E_TEST_ARGS) $(TEST_ARGS)
 
-.PHONY: test-e2e-node
-test-e2e-node: e2e-build
-	KUBE_SSH_E2E_NODE_IMAGE=$(E2E_NODE_IMAGE) \
+.PHONY: benchmark-e2e
+benchmark-e2e: build-binary
 	E2E_TIMEOUT=$(E2E_TIMEOUT) \
 	E2E_KIND_CREATE_TIMEOUT=$(E2E_KIND_CREATE_TIMEOUT) \
-	./hack/test-e2e-rootful.sh -run 'TestNodeDataPlane'
+	E2E_CLUSTER_NAME=$(E2E_CLUSTER_NAME) \
+	E2E_COUNT=$(E2E_COUNT) \
+	E2E_BENCH=1 \
+	E2E_BENCHTIME=$(E2E_BENCHTIME) \
+	E2E_BENCH_PATTERN='$(E2E_BENCH_PATTERN)' \
+	KUBE_SSH_E2E_IMAGE=$(E2E_IMAGE) \
+	./hack/test-e2e-rootful.sh $(E2E_BENCH_ARGS)
+
+.PHONY: test-e2e-compile
+test-e2e-compile:
+	go test -tags=integration -run '^$$' ./test/integration
+	go test -tags='integration stress' -run '^$$' ./test/integration
+	go test -tags=e2e -run '^$$' ./test/e2e
+
+.PHONY: integration
+integration: test-integration
 
 .PHONY: e2e
 e2e: test-e2e
 
 .PHONY: fmt
 fmt:
-	gofmt -w ./cmd ./pkg ./apis ./e2e
+	gofmt -w ./cmd ./pkg ./apis ./test
 
 CONTROLLER_GEN = $(BIN_DIR)/controller-gen
 .PHONY: controller-gen

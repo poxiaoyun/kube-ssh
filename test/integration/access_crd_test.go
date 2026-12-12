@@ -1,6 +1,6 @@
-//go:build e2e
+//go:build integration
 
-package e2e
+package integration
 
 import (
 	"fmt"
@@ -20,7 +20,7 @@ func TestAccessCRDAuthentication(t *testing.T) {
 apiVersion: ssh.xiaoshiai.cn/v1
 kind: Access
 metadata:
-  name: shell
+  name: shell-auth
   namespace: %[1]s
 spec:
   selector:
@@ -36,9 +36,9 @@ spec:
 `, f.Namespace, authorizedKey))
 		},
 	})
-	f.WaitAccessReady("shell", 30*time.Second)
+	f.WaitAccessReady("shell-auth", 30*time.Second)
 
-	user := f.Namespace + ".shell"
+	user := f.Namespace + ".shell-auth"
 	output, err := f.SSHClientExec(user, cryptossh.Password("crd-password"), "echo crd-password-ok")
 	if err != nil {
 		t.Fatalf("crd password auth exec failed: %v\n%s", err, output)

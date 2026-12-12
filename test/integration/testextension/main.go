@@ -69,7 +69,7 @@ func run(ctx context.Context) error {
 	}
 	defer listener.Close()
 	display := "127.0.0.1:" + strconv.Itoa(listener.Addr().(*net.TCPAddr).Port-6000) + ".0"
-	reply := ssh.Marshal(struct{ Reply, Env []byte }{Env: []byte("DISPLAY=" + display + "\x00XAUTHORITY=/tmp/kube-ssh-e2e-xauth")})
+	reply := ssh.Marshal(struct{ Reply, Env []byte }{Env: []byte("DISPLAY=" + display + "\x00XAUTHORITY=/tmp/kube-ssh-integration-xauth")})
 	if err := protocol.WriteReply(request, reply, nil); err != nil {
 		return err
 	}

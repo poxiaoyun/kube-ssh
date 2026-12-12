@@ -1,6 +1,6 @@
-//go:build e2e
+//go:build integration
 
-package e2e
+package integration
 
 import (
 	"crypto/ed25519"
@@ -18,9 +18,9 @@ import (
 )
 
 func TestNodeDataPlaneAuthentication(t *testing.T) {
-	image := os.Getenv("KUBE_SSH_E2E_NODE_IMAGE")
+	image := os.Getenv("KUBE_SSH_INTEGRATION_NODE_IMAGE")
 	if image == "" {
-		t.Skip("KUBE_SSH_E2E_NODE_IMAGE is not set")
+		t.Skip("KUBE_SSH_INTEGRATION_NODE_IMAGE is not set")
 	}
 	for _, mode := range []string{"kubernetes", "signed"} {
 		t.Run(mode, func(t *testing.T) {
@@ -30,7 +30,7 @@ func TestNodeDataPlaneAuthentication(t *testing.T) {
 }
 
 func testNodeDataPlaneChart(t *testing.T, image, mode string) {
-	release := "kube-ssh-e2e-" + mode
+	release := "kube-ssh-integration-" + mode
 	f := NewFrameworkWithOptions(t, FrameworkOptions{
 		GatewayArgs: []string{
 			"--managed-transport=cri",
@@ -57,7 +57,7 @@ func installChartNode(t *testing.T, f *Framework, image, release, mode string) [
 	t.Helper()
 	repository, tag := splitImage(image)
 	helmArgs := []string{
-		"upgrade", "--install", release, filepath.Join("..", "deploy", "kube-ssh"),
+		"upgrade", "--install", release, filepath.Join("..", "..", "deploy", "kube-ssh"),
 		"--namespace", f.Namespace,
 		"--set", "kubeSsh.managed.transport=cri",
 		"--set", "kubeSsh.image.registry=",

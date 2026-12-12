@@ -34,6 +34,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Verify e2e builds
+        run: make test-e2e-compile
+
       - name: Test with envtest
         run: make test-envtest
 
@@ -67,3 +70,36 @@ jobs:
       - name: Release Helm Chart
         if: github.ref_type == 'tag'
         run: make release-helm
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: kube-ssh-e2e
+
+      - uses: azure/setup-helm@v4
+
+      - name: Build and load gateway image
+        run: |
+          make build-binary
+          docker build -t localhost/kube-ssh:e2e -f Dockerfile bin
+          kind load docker-image localhost/kube-ssh:e2e
+
+      - name: Integration suite
+        run: |
+          export KUBECONFIG="$HOME/.kube/config"
+          make test-integration-existing
+
+      - name: Deployment e2e
+        run: |
+          export KUBECONFIG="$HOME/.kube/config"
+          make test-e2e-existing

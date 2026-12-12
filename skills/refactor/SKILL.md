@@ -51,7 +51,8 @@ dependency direction, or the canonical flow.
 - `go vet ./...`
 - `go test ./...`
 - `go test -race ./pkg/podssh ./pkg/extension ./pkg/gateway`
-- `make test-e2e FOCUS=...` for protocol or deployment changes
+- `make test-integration FOCUS=...` for protocol changes
+- `make test-e2e` for deployment changes
 - `go list -deps ./pkg/...` to review new import edges
 - `grep` for the removed flag, path, term, or entry point
 

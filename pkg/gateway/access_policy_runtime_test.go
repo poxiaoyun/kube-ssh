@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -47,15 +46,9 @@ func TestEnvtest(t *testing.T) {
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
-	binaryDir := filepath.Join(os.Getenv("HOME"), ".cache", "envtest")
-	Expect(os.MkdirAll(binaryDir, 0o755)).
-		To(Succeed())
-
 	envtestEnvironment = &envtest.Environment{
 		CRDDirectoryPaths:        []string{filepath.Join("..", "..", "deploy", "kube-ssh", "crds")},
 		ErrorIfCRDPathMissing:    true,
-		DownloadBinaryAssets:     true,
-		BinaryAssetsDirectory:    binaryDir,
 		ControlPlaneStartTimeout: 60 * time.Second,
 		ControlPlaneStopTimeout:  60 * time.Second,
 	}

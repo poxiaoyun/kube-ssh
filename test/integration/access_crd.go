@@ -1,6 +1,6 @@
-//go:build e2e
+//go:build integration
 
-package e2e
+package integration
 
 import (
 	"fmt"
@@ -16,8 +16,8 @@ func (f *Framework) InstallAccessCRD() {
 }
 
 func ensureAccessCRD(kubeconfig string) error {
-	crdPath := filepath.Join("..", "deploy", "kube-ssh", "crds", "ssh.xiaoshiai.cn_accesses.yaml")
-	result := runE2ECommand(30*time.Second, "kubectl", []string{"apply", "-f", crdPath}, nil, map[string]string{"KUBECONFIG": kubeconfig})
+	crdPath := filepath.Join("..", "..", "deploy", "kube-ssh", "crds", "ssh.xiaoshiai.cn_accesses.yaml")
+	result := runCommand(30*time.Second, "kubectl", []string{"apply", "-f", crdPath}, nil, map[string]string{"KUBECONFIG": kubeconfig})
 	if result.Code != 0 {
 		return fmt.Errorf("install Access CRD failed:\n%s", result.Dump())
 	}

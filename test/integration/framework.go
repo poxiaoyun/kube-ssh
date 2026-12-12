@@ -1,6 +1,6 @@
-//go:build e2e
+//go:build integration
 
-package e2e
+package integration
 
 import (
 	"bytes"
@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	defaultClusterName = "kube-ssh-e2e"
-	testNamespaceBase  = "kube-ssh-e2e"
+	defaultClusterName = "kube-ssh-integration"
+	testNamespaceBase  = "kube-ssh-integration"
 )
 
 type Framework struct {
@@ -32,6 +32,7 @@ type Framework struct {
 	TestID      string
 	Kubeconfig  string
 	GatewayPort int
+	GatewayPID  int
 	SSHConfig   string
 	GatewayArgs []string
 }
@@ -61,7 +62,7 @@ type suiteConfig struct {
 	Kubeconfig string
 }
 
-var e2eSuite = struct {
+var integrationSuite = struct {
 	once   sync.Once
 	config suiteConfig
 	err    error
@@ -85,7 +86,7 @@ func NewFrameworkWithOptions(t *testing.T, opts FrameworkOptions) *Framework {
 	requireFile(t, gatewayPath())
 	requireFile(t, helperPath())
 
-	suite := ensureE2ESuite(t)
+	suite := ensureIntegrationSuite(t)
 	workDir := t.TempDir()
 	f := &Framework{
 		T:         t,
@@ -105,19 +106,19 @@ func NewFrameworkWithOptions(t *testing.T, opts FrameworkOptions) *Framework {
 	return f
 }
 
-func ensureE2ESuite(t *testing.T) suiteConfig {
+func ensureIntegrationSuite(t *testing.T) suiteConfig {
 	t.Helper()
-	e2eSuite.once.Do(func() {
-		e2eSuite.config, e2eSuite.err = initE2ESuite()
+	integrationSuite.once.Do(func() {
+		integrationSuite.config, integrationSuite.err = initIntegrationSuite()
 	})
-	if e2eSuite.err != nil {
-		t.Fatalf("initialize e2e suite: %v", e2eSuite.err)
+	if integrationSuite.err != nil {
+		t.Fatalf("initialize integration suite: %v", integrationSuite.err)
 	}
-	return e2eSuite.config
+	return integrationSuite.config
 }
 
-func initE2ESuite() (suiteConfig, error) {
-	workDir, err := os.MkdirTemp("", "kube-ssh-e2e-")
+func initIntegrationSuite() (suiteConfig, error) {
+	workDir, err := os.MkdirTemp("", "kube-ssh-integration-")
 	if err != nil {
 		return suiteConfig{}, fmt.Errorf("create suite workdir: %w", err)
 	}
@@ -142,10 +143,10 @@ func initE2ESuite() (suiteConfig, error) {
 	return config, nil
 }
 
-func cleanupE2ESuite() {
-	config := e2eSuite.config
+func cleanupIntegrationSuite() {
+	config := integrationSuite.config
 	if config.Namespace != "" {
-		_ = runE2ECommand(30*time.Second, "kubectl", []string{"delete", "namespace", config.Namespace, "--ignore-not-found", "--wait=false"}, nil, map[string]string{"KUBECONFIG": config.Kubeconfig})
+		_ = runCommand(30*time.Second, "kubectl", []string{"delete", "namespace", config.Namespace, "--ignore-not-found", "--wait=false"}, nil, map[string]string{"KUBECONFIG": config.Kubeconfig})
 	}
 	if config.WorkDir != "" {
 		_ = os.RemoveAll(config.WorkDir)
@@ -153,12 +154,12 @@ func cleanupE2ESuite() {
 }
 
 func (f *Framework) Kubectl(args ...string) Result {
-	return runE2ECommand(30*time.Second, "kubectl", args, nil, map[string]string{"KUBECONFIG": f.Kubeconfig})
+	return runCommand(30*time.Second, "kubectl", args, nil, map[string]string{"KUBECONFIG": f.Kubeconfig})
 }
 
 // Helm runs helm against the test cluster.
 func (f *Framework) Helm(args ...string) Result {
-	return runE2ECommand(2*time.Minute, "helm", args, nil, map[string]string{"KUBECONFIG": f.Kubeconfig})
+	return runCommand(2*time.Minute, "helm", args, nil, map[string]string{"KUBECONFIG": f.Kubeconfig})
 }
 
 // EnsureDefaultFixture prepares the shared namespace, shell pod, and service.
@@ -188,7 +189,7 @@ func (f *Framework) WaitPodReady(name string, timeout time.Duration) {
 }
 
 func ensureKindCluster(kubeconfig string) error {
-	clusters := runE2ECommand(30*time.Second, "kind", []string{"get", "clusters"}, nil, kindEnv())
+	clusters := runCommand(30*time.Second, "kind", []string{"get", "clusters"}, nil, kindEnv())
 	if clusters.Code != 0 {
 		return fmt.Errorf("kind get clusters failed:\n%s", clusters.Dump())
 	}
@@ -215,12 +216,12 @@ func ensureKindCluster(kubeconfig string) error {
 }
 
 func recreateKindCluster() error {
-	_ = runE2ECommand(2*time.Minute, "kind", []string{"delete", "cluster", "--name", defaultClusterName}, nil, kindEnv())
+	_ = runCommand(2*time.Minute, "kind", []string{"delete", "cluster", "--name", defaultClusterName}, nil, kindEnv())
 	args := []string{"create", "cluster", "--name", defaultClusterName}
-	if image := os.Getenv("KUBE_SSH_E2E_KIND_IMAGE"); image != "" {
+	if image := os.Getenv("KUBE_SSH_INTEGRATION_KIND_IMAGE"); image != "" {
 		args = append(args, "--image", image)
 	}
-	create := runE2ECommand(kindCreateTimeout(), "kind", args, nil, kindEnv())
+	create := runCommand(kindCreateTimeout(), "kind", args, nil, kindEnv())
 	if create.Code != 0 {
 		return fmt.Errorf("kind create cluster failed:\n%s", create.Dump())
 	}
@@ -228,7 +229,7 @@ func recreateKindCluster() error {
 }
 
 func writeKindKubeconfig(path string) error {
-	result := runE2ECommand(30*time.Second, "kind", []string{"get", "kubeconfig", "--name", defaultClusterName}, nil, kindEnv())
+	result := runCommand(30*time.Second, "kind", []string{"get", "kubeconfig", "--name", defaultClusterName}, nil, kindEnv())
 	if result.Code != 0 {
 		return fmt.Errorf("kind get kubeconfig failed:\n%s", result.Dump())
 	}
@@ -239,7 +240,7 @@ func writeKindKubeconfig(path string) error {
 }
 
 func clusterReachable(kubeconfig string) bool {
-	result := runE2ECommand(30*time.Second, "kubectl", []string{"cluster-info"}, nil, map[string]string{"KUBECONFIG": kubeconfig})
+	result := runCommand(30*time.Second, "kubectl", []string{"cluster-info"}, nil, map[string]string{"KUBECONFIG": kubeconfig})
 	return result.Code == 0
 }
 
@@ -305,7 +306,7 @@ spec:
 }
 
 func applyManifest(kubeconfig, manifest string) error {
-	apply := runE2ECommand(30*time.Second, "kubectl", []string{"apply", "-f", "-"}, strings.NewReader(manifest), map[string]string{"KUBECONFIG": kubeconfig})
+	apply := runCommand(30*time.Second, "kubectl", []string{"apply", "-f", "-"}, strings.NewReader(manifest), map[string]string{"KUBECONFIG": kubeconfig})
 	if apply.Code != 0 {
 		return fmt.Errorf("kubectl apply failed:\n%s", apply.Dump())
 	}
@@ -314,9 +315,9 @@ func applyManifest(kubeconfig, manifest string) error {
 
 func waitPodReady(kubeconfig, namespace, pod string, timeout time.Duration) error {
 	timeoutArg := fmt.Sprintf("--timeout=%s", timeout)
-	wait := runE2ECommand(timeout+10*time.Second, "kubectl", []string{"-n", namespace, "wait", "--for=condition=Ready", "pod/" + pod, timeoutArg}, nil, map[string]string{"KUBECONFIG": kubeconfig})
+	wait := runCommand(timeout+10*time.Second, "kubectl", []string{"-n", namespace, "wait", "--for=condition=Ready", "pod/" + pod, timeoutArg}, nil, map[string]string{"KUBECONFIG": kubeconfig})
 	if wait.Code != 0 {
-		describe := runE2ECommand(30*time.Second, "kubectl", []string{"-n", namespace, "describe", "pod/" + pod}, nil, map[string]string{"KUBECONFIG": kubeconfig})
+		describe := runCommand(30*time.Second, "kubectl", []string{"-n", namespace, "describe", "pod/" + pod}, nil, map[string]string{"KUBECONFIG": kubeconfig})
 		return fmt.Errorf("pod/%s not ready:\n%s\n%s", pod, wait.Dump(), describe.Dump())
 	}
 	return nil
@@ -324,7 +325,7 @@ func waitPodReady(kubeconfig, namespace, pod string, timeout time.Duration) erro
 
 func (f *Framework) startGateway() {
 	hostKey := filepath.Join(f.WorkDir, "host_ed25519")
-	genHost := runE2ECommand(30*time.Second, "ssh-keygen", []string{"-q", "-t", "ed25519", "-N", "", "-f", hostKey}, nil, nil)
+	genHost := runCommand(30*time.Second, "ssh-keygen", []string{"-q", "-t", "ed25519", "-N", "", "-f", hostKey}, nil, nil)
 	if genHost.Code != 0 {
 		f.T.Fatalf("ssh-keygen host key failed:\n%s", genHost.Dump())
 	}
@@ -349,6 +350,7 @@ func (f *Framework) startGateway() {
 	if err := cmd.Start(); err != nil {
 		f.T.Fatalf("start kube-ssh: %v", err)
 	}
+	f.GatewayPID = cmd.Process.Pid
 	f.T.Cleanup(func() {
 		cancel()
 		_ = cmd.Wait()
@@ -362,12 +364,12 @@ func (f *Framework) startGateway() {
 
 func (f *Framework) writeSSHConfig() {
 	clientKey := filepath.Join(f.WorkDir, "client_ed25519")
-	genClient := runE2ECommand(30*time.Second, "ssh-keygen", []string{"-q", "-t", "ed25519", "-N", "", "-f", clientKey}, nil, nil)
+	genClient := runCommand(30*time.Second, "ssh-keygen", []string{"-q", "-t", "ed25519", "-N", "", "-f", clientKey}, nil, nil)
 	if genClient.Code != 0 {
 		f.T.Fatalf("ssh-keygen client key failed:\n%s", genClient.Dump())
 	}
 	config := fmt.Sprintf(`
-Host kube-ssh-e2e
+Host kube-ssh-integration
   HostName 127.0.0.1
   Port %d
   StrictHostKeyChecking no
@@ -400,7 +402,7 @@ func (f *Framework) waitTCP(host string, port int, timeout time.Duration) {
 	f.T.Fatalf("timed out waiting for %s", address)
 }
 
-func runE2ECommand(timeout time.Duration, name string, args []string, stdin *strings.Reader, env map[string]string) Result {
+func runCommand(timeout time.Duration, name string, args []string, stdin *strings.Reader, env map[string]string) Result {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -481,7 +483,7 @@ func (r Result) Dump() string {
 
 func requireCommands(t *testing.T, names ...string) {
 	t.Helper()
-	required := os.Getenv("KUBE_SSH_E2E_REQUIRED") == "true"
+	required := os.Getenv("KUBE_SSH_INTEGRATION_REQUIRED") == "true"
 	for _, name := range names {
 		if _, err := exec.LookPath(name); err != nil {
 			if required {
@@ -500,17 +502,17 @@ func requireFile(t *testing.T, path string) {
 }
 
 func useExistingCluster() bool {
-	if os.Getenv("KUBE_SSH_E2E_USE_KIND") == "true" {
+	if os.Getenv("KUBE_SSH_INTEGRATION_USE_KIND") == "true" {
 		return false
 	}
-	if value := os.Getenv("KUBE_SSH_E2E_USE_EXISTING_CLUSTER"); value != "" {
+	if value := os.Getenv("KUBE_SSH_INTEGRATION_USE_EXISTING_CLUSTER"); value != "" {
 		return value != "false"
 	}
 	return true
 }
 
 func kindEnv() map[string]string {
-	if os.Getenv("KUBE_SSH_E2E_KIND_KEEP_PROXY") == "true" {
+	if os.Getenv("KUBE_SSH_INTEGRATION_KIND_KEEP_PROXY") == "true" {
 		return nil
 	}
 	return map[string]string{
@@ -522,7 +524,7 @@ func kindEnv() map[string]string {
 }
 
 func kindCreateTimeout() time.Duration {
-	if value := os.Getenv("KUBE_SSH_E2E_KIND_CREATE_TIMEOUT"); value != "" {
+	if value := os.Getenv("KUBE_SSH_INTEGRATION_KIND_CREATE_TIMEOUT"); value != "" {
 		timeout, err := time.ParseDuration(value)
 		if err != nil {
 			return 5 * time.Minute
@@ -533,25 +535,25 @@ func kindCreateTimeout() time.Duration {
 }
 
 func helperPath() string {
-	if path := os.Getenv("KUBE_SSH_E2E_HELPER_PATH"); path != "" {
+	if path := os.Getenv("KUBE_SSH_INTEGRATION_HELPER_PATH"); path != "" {
 		return path
 	}
-	return filepath.Join("..", "bin", "e2e", "kube-ssh-helper-linux-"+runtimeGOARCH())
+	return filepath.Join("..", "..", "bin", "integration", "kube-ssh-helper-linux-"+runtimeGOARCH())
 }
 
 func gatewayPath() string {
-	if path := os.Getenv("KUBE_SSH_E2E_GATEWAY_PATH"); path != "" {
+	if path := os.Getenv("KUBE_SSH_INTEGRATION_GATEWAY_PATH"); path != "" {
 		return path
 	}
-	currentBuild := filepath.Join("..", "bin", runtime.GOOS+"-"+runtime.GOARCH, "kube-ssh")
+	currentBuild := filepath.Join("..", "..", "bin", runtime.GOOS+"-"+runtime.GOARCH, "kube-ssh")
 	if _, err := os.Stat(currentBuild); err != nil {
-		return filepath.Join("..", "bin", "kube-ssh")
+		return filepath.Join("..", "..", "bin", "kube-ssh")
 	}
 	return currentBuild
 }
 
 func runtimeGOARCH() string {
-	if arch := os.Getenv("KUBE_SSH_E2E_HELPER_GOARCH"); arch != "" {
+	if arch := os.Getenv("KUBE_SSH_INTEGRATION_HELPER_GOARCH"); arch != "" {
 		return arch
 	}
 	return runtime.GOARCH

@@ -1,6 +1,6 @@
-//go:build e2e
+//go:build integration
 
-package e2e
+package integration
 
 import (
 	"io"
@@ -23,7 +23,7 @@ func TestExtensionX11RequestAndChannel(t *testing.T) {
 			"--authentication-anonymous",
 			"--authorization-allow-all",
 			"--policy-default-capability", "*",
-			"--extension-root", "/tmp/kube-ssh-e2e-extensions",
+			"--extension-root", "/tmp/kube-ssh-integration-extensions",
 		},
 	})
 	f.EnsureDefaultFixture()
@@ -59,7 +59,7 @@ func TestExtensionX11RequestAndChannel(t *testing.T) {
 		t.Fatalf("x11-req accepted = %v, error = %v", ok, err)
 	}
 
-	command := "port=$(echo $DISPLAY | cut -d: -f2 | cut -d. -f1); port=$((6000+port)); { printf 'x11-e2e'; sleep 2; } | nc 127.0.0.1 $port"
+	command := "port=$(echo $DISPLAY | cut -d: -f2 | cut -d. -f1); port=$((6000+port)); { printf 'x11-integration'; sleep 2; } | nc 127.0.0.1 $port"
 	if err := session.Start(command); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
@@ -77,11 +77,11 @@ func TestExtensionX11RequestAndChannel(t *testing.T) {
 	defer channel.Close()
 	go cryptossh.DiscardRequests(requests)
 
-	buffer := make([]byte, len("x11-e2e"))
+	buffer := make([]byte, len("x11-integration"))
 	if _, err := io.ReadFull(channel, buffer); err != nil {
 		t.Fatalf("channel ReadFull() error = %v", err)
 	}
-	if string(buffer) != "x11-e2e" {
+	if string(buffer) != "x11-integration" {
 		t.Fatalf("channel read = %q", buffer)
 	}
 	if _, err := channel.Write([]byte("ok")); err != nil {
@@ -97,7 +97,7 @@ func TestExtensionX11RequestAndChannel(t *testing.T) {
 
 func buildTestExtension(t *testing.T) []byte {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "kube-ssh-e2e-extension")
+	path := filepath.Join(t.TempDir(), "kube-ssh-integration-extension")
 	cmd := exec.Command("go", "build", "-trimpath", "-o", path, "./testextension")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -112,9 +112,9 @@ func buildTestExtension(t *testing.T) []byte {
 
 func installTestExtension(t *testing.T, f *Framework, binary []byte) {
 	t.Helper()
-	const extensionDir = "/tmp/kube-ssh-e2e-extensions/requests"
+	const extensionDir = "/tmp/kube-ssh-integration-extensions/requests"
 	script := "mkdir -p " + extensionDir + " && cat > " + extensionDir + "/x11-req && chmod 0755 " + extensionDir + "/x11-req"
-	result := runE2ECommand(60*time.Second, "kubectl", []string{
+	result := runCommand(60*time.Second, "kubectl", []string{
 		"-n", f.Namespace, "exec", "-i", "shell", "--", "sh", "-c", script,
 	}, strings.NewReader(string(binary)), map[string]string{"KUBECONFIG": f.Kubeconfig})
 	if result.Code != 0 {

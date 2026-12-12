@@ -1,6 +1,6 @@
-//go:build e2e
+//go:build integration
 
-package e2e
+package integration
 
 import (
 	"os"
@@ -25,7 +25,7 @@ func TestMissingKubernetesTargetsAreRejected(t *testing.T) {
 		name string
 		user string
 	}{
-		{name: "namespace", user: "kube-ssh-e2e-missing.shell.app"},
+		{name: "namespace", user: "kube-ssh-integration-missing.shell.app"},
 		{name: "pod", user: f.Namespace + ".missing.app"},
 		{name: "container", user: f.Namespace + ".shell.missing"},
 	}
@@ -69,6 +69,6 @@ func TestMissingHelperFailsClearly(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	code := m.Run()
-	cleanupE2ESuite()
+	cleanupIntegrationSuite()
 	os.Exit(code)
 }

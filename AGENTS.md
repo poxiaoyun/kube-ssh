@@ -11,8 +11,8 @@
   [skills/design/SKILL.md](skills/design/SKILL.md).
 - Before moving, splitting, or deleting code, configuration, schema, or
   documentation, read [skills/refactor/SKILL.md](skills/refactor/SKILL.md).
-- Run the checks in [DEVELOPMENT.md](DEVELOPMENT.md); protocol and deployment
-  changes also need the e2e suite.
+- Run the checks in [DEVELOPMENT.md](DEVELOPMENT.md); protocol changes also
+  need the integration suite, and deployment changes also need the e2e suite.
 
 ## Architecture invariants
 

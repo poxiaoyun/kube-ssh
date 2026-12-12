@@ -1,6 +1,6 @@
-//go:build e2e
+//go:build integration
 
-package e2e
+package integration
 
 import (
 	"io"
@@ -9,9 +9,9 @@ import (
 )
 
 func (f *Framework) SSH(user string, args ...string) Result {
-	allArgs := []string{"-F", f.SSHConfig, "-l", user, "kube-ssh-e2e"}
+	allArgs := []string{"-F", f.SSHConfig, "-l", user, "kube-ssh-integration"}
 	allArgs = append(allArgs, args...)
-	return runE2ECommand(30*time.Second, "ssh", allArgs, nil, nil)
+	return runCommand(30*time.Second, "ssh", allArgs, nil, nil)
 }
 
 func (f *Framework) SSHOptions(user string, args ...string) Result {
@@ -21,25 +21,25 @@ func (f *Framework) SSHOptions(user string, args ...string) Result {
 func (f *Framework) SSHOptionsTimeout(timeout time.Duration, user string, args ...string) Result {
 	allArgs := []string{"-F", f.SSHConfig}
 	allArgs = append(allArgs, args...)
-	allArgs = append(allArgs, "-l", user, "kube-ssh-e2e")
-	return runE2ECommand(timeout, "ssh", allArgs, nil, nil)
+	allArgs = append(allArgs, "-l", user, "kube-ssh-integration")
+	return runCommand(timeout, "ssh", allArgs, nil, nil)
 }
 
 func (f *Framework) Shell(user string, input string) Result {
-	args := []string{"-F", f.SSHConfig, "-l", user, "kube-ssh-e2e"}
-	return runE2ECommand(30*time.Second, "ssh", args, strings.NewReader(input), nil)
+	args := []string{"-F", f.SSHConfig, "-l", user, "kube-ssh-integration"}
+	return runCommand(30*time.Second, "ssh", args, strings.NewReader(input), nil)
 }
 
 func (f *Framework) StartSSH(user string, args ...string) *BackgroundCommand {
 	allArgs := []string{"-F", f.SSHConfig}
 	allArgs = append(allArgs, args...)
-	allArgs = append(allArgs, "-l", user, "kube-ssh-e2e")
+	allArgs = append(allArgs, "-l", user, "kube-ssh-integration")
 	return f.startCommandWithStdin("ssh", allArgs, nil, nil)
 }
 
 func (f *Framework) StartSSHCommandWithStdin(user, command string) *BackgroundCommand {
 	stdinReader, stdinWriter := io.Pipe()
-	args := []string{"-F", f.SSHConfig, "-l", user, "kube-ssh-e2e", command}
+	args := []string{"-F", f.SSHConfig, "-l", user, "kube-ssh-integration", command}
 	cmd := f.startCommandWithStdin("ssh", args, stdinReader, nil)
 	cmd.Stdin = stdinWriter
 	return cmd

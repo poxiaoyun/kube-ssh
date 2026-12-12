@@ -388,7 +388,7 @@ func BenchmarkSSHHandshake(b *testing.B) {
 		name        string
 		hostKeyFile func(*testing.B) string
 	}{
-		{name: "ephemeral-rsa", hostKeyFile: func(*testing.B) string { return "" }},
+		{name: "ephemeral-ed25519", hostKeyFile: func(*testing.B) string { return "" }},
 		{name: "ed25519", hostKeyFile: benchmarkEd25519HostKey},
 	}
 	for _, benchmark := range benchmarks {
@@ -425,17 +425,18 @@ func BenchmarkSSHExec(b *testing.B) {
 		if err := session.Run("true"); err != nil {
 			b.Fatalf("SSH exec: %v", err)
 		}
+		_ = session.Close()
 	}
 }
 
-func BenchmarkSSHDirectTCPIPThroughput(b *testing.B) {
+func BenchmarkSSHDirectTCPIPUpload(b *testing.B) {
 	addr, config := startBenchmarkSSHServer(b, "")
 	client, err := cryptossh.Dial("tcp", addr, config)
 	if err != nil {
 		b.Fatalf("SSH dial: %v", err)
 	}
 	b.Cleanup(func() { _ = client.Close() })
-	stream, err := client.Dial("tcp", "benchmark.invalid:8080")
+	stream, err := client.Dial("tcp", "127.0.0.1:8080")
 	if err != nil {
 		b.Fatalf("open direct-tcpip channel: %v", err)
 	}
@@ -447,6 +448,55 @@ func BenchmarkSSHDirectTCPIPThroughput(b *testing.B) {
 	for b.Loop() {
 		if _, err := stream.Write(payload); err != nil {
 			b.Fatalf("write direct-tcpip stream: %v", err)
+		}
+	}
+}
+
+func BenchmarkSSHDirectTCPIPDownload(b *testing.B) {
+	payload := make([]byte, 32*1024)
+	addr, config := startBenchmarkSSHServerWithForward(b, "", startBenchmarkSourceServer(b, payload))
+	client, err := cryptossh.Dial("tcp", addr, config)
+	if err != nil {
+		b.Fatalf("SSH dial: %v", err)
+	}
+	b.Cleanup(func() { _ = client.Close() })
+	stream, err := client.Dial("tcp", "127.0.0.1:8080")
+	if err != nil {
+		b.Fatalf("open direct-tcpip channel: %v", err)
+	}
+	b.Cleanup(func() { _ = stream.Close() })
+
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := io.ReadFull(stream, payload); err != nil {
+			b.Fatalf("read direct-tcpip stream: %v", err)
+		}
+	}
+}
+
+func BenchmarkSSHDirectTCPIPEcho(b *testing.B) {
+	payload := make([]byte, 32*1024)
+	addr, config := startBenchmarkSSHServerWithForward(b, "", startBenchmarkEchoServer(b))
+	client, err := cryptossh.Dial("tcp", addr, config)
+	if err != nil {
+		b.Fatalf("SSH dial: %v", err)
+	}
+	b.Cleanup(func() { _ = client.Close() })
+	stream, err := client.Dial("tcp", "127.0.0.1:8080")
+	if err != nil {
+		b.Fatalf("open direct-tcpip channel: %v", err)
+	}
+	b.Cleanup(func() { _ = stream.Close() })
+
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := stream.Write(payload); err != nil {
+			b.Fatalf("write direct-tcpip stream: %v", err)
+		}
+		if _, err := io.ReadFull(stream, payload); err != nil {
+			b.Fatalf("read direct-tcpip stream: %v", err)
 		}
 	}
 }
@@ -469,6 +519,7 @@ func BenchmarkSSHHandshakeExecParallel(b *testing.B) {
 				continue
 			}
 			err = session.Run("true")
+			_ = session.Close()
 			_ = client.Close()
 			if err != nil {
 				b.Errorf("SSH exec: %v", err)
@@ -478,6 +529,10 @@ func BenchmarkSSHHandshakeExecParallel(b *testing.B) {
 }
 
 func startBenchmarkSSHServer(b *testing.B, hostKeyFile string) (string, *cryptossh.ClientConfig) {
+	return startBenchmarkSSHServerWithForward(b, hostKeyFile, startBenchmarkDiscardServer(b))
+}
+
+func startBenchmarkSSHServerWithForward(b *testing.B, hostKeyFile, forwardAddr string) (string, *cryptossh.ClientConfig) {
 	b.Helper()
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -488,7 +543,6 @@ func startBenchmarkSSHServer(b *testing.B, hostKeyFile string) (string, *cryptos
 		b.Fatalf("build authenticator: %v", err)
 	}
 	tgt := targetFixturePtr()
-	forwardAddr := startBenchmarkDiscardServer(b)
 	auditRecorder := audit.NewAsyncRecorder(benchmarkAuditSink{}, 4096, nil)
 	dependencies := Dependencies{
 		Stop:          auditRecorder.Close,
@@ -555,6 +609,56 @@ func startBenchmarkDiscardServer(b *testing.B) string {
 			go func() {
 				_, _ = io.Copy(io.Discard, conn)
 				_ = conn.Close()
+			}()
+		}
+	}()
+	return listener.Addr().
+		String()
+}
+
+func startBenchmarkSourceServer(b *testing.B, payload []byte) string {
+	b.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatalf("start source server: %v", err)
+	}
+	b.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				for {
+					if _, err := conn.Write(payload); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return listener.Addr().
+		String()
+}
+
+func startBenchmarkEchoServer(b *testing.B) string {
+	b.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatalf("start echo server: %v", err)
+	}
+	b.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
 			}()
 		}
 	}()
