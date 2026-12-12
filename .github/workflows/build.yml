@@ -92,7 +92,7 @@ jobs:
         run: |
           make build-binary
           docker build -t localhost/kube-ssh:e2e -f Dockerfile bin
-          kind load docker-image localhost/kube-ssh:e2e
+          kind load docker-image localhost/kube-ssh:e2e --name kube-ssh-e2e
 
       - name: Integration suite
         run: |
