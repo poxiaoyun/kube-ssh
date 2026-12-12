@@ -31,6 +31,13 @@ func (s *gateway) selectConnectionProtocol(ctx *connectionState, tgt *target.Tar
 			s.metrics,
 			policy.DefaultShell,
 			policy.envAllowed,
+			podssh.ExtensionOptions{
+				ExtensionRoots:     s.opts.Extension.ExtensionRoots,
+				EnvOverrides:       s.opts.Extension.EnvOverrides,
+				MaxOutboundStreams: s.opts.Extension.MaxOutboundStreams,
+				StartTimeout:       s.opts.Extension.StartTimeout,
+				GracePeriod:        s.opts.Extension.GracePeriod,
+			},
 		), nil
 	case target.KindExternalSSH:
 		if s.sshProxy == nil {
@@ -71,9 +78,6 @@ func (s *gateway) beginConnectionOperation(ctx *connectionState, operation sshpr
 		if result.ActualBindPort != nil {
 			sc.audit.Fields["actual_port"] = strconv.FormatUint(uint64(*result.ActualBindPort), 10)
 		}
-		if result.X11Display != "" {
-			sc.audit.Fields["display"] = result.X11Display
-		}
 		if !allowed {
 			finish(metrics.ResultDenied)
 			return
@@ -99,8 +103,6 @@ func connectionOperationSpec(sc *operationContext, operation sshprotocol.Operati
 		return connectionSessionOperationSpec(*sc.target, operation.RequestType, argv, operation.Command)
 	case operation.ChannelType == sshprotocol.ChannelSession && operation.RequestType == sshprotocol.RequestSubsystem && operation.Subsystem == sshprotocol.SubsystemSFTP:
 		return connectionSFTPOperationSpec(*sc.target)
-	case sc.target.Kind == target.KindPod && operation.RequestType == sshprotocol.RequestX11:
-		return connectionX11OperationSpec(sc, operation)
 	default:
 		return connectionExtensionOperationSpec(sc, operation)
 	}
@@ -211,28 +213,6 @@ func connectionSFTPOperationSpec(tgt target.Target) operationSpec {
 	}
 }
 
-func connectionX11OperationSpec(sc *operationContext, operation sshprotocol.Operation) operationSpec {
-	screen := strconv.FormatUint(uint64(operation.X11Screen), 10)
-	single := strconv.FormatBool(operation.X11SingleConnection)
-	return operationSpec{
-		name:       "x11",
-		capability: authz.CapabilityX11Forward,
-		attrs: authz.Attributes{
-			Action:    string(authz.CapabilityX11Forward),
-			Resources: targetResources(*sc.target),
-			Path:      sc.target.String() + "/x11",
-			Extra: map[string][]string{
-				"screen":            {screen},
-				"single_connection": {single},
-			},
-		},
-		auditFields: map[string]string{
-			"screen":            screen,
-			"single_connection": single,
-		},
-	}
-}
-
 func targetResources(tgt target.Target) []authz.AttributeResource {
 	resources := []authz.AttributeResource{{Resource: "targets", Name: tgt.Kind}}
 	for _, option := range tgt.Options {
@@ -256,7 +236,6 @@ func isSCPCommand(argv []string) bool {
 func connectionExtensionOperationSpec(sc *operationContext, operation sshprotocol.Operation) operationSpec {
 	extra := map[string][]string{}
 	auditFields := map[string]string{}
-	path := sc.target.String()
 	add := func(key, value string) {
 		if value == "" {
 			return
@@ -267,12 +246,8 @@ func connectionExtensionOperationSpec(sc *operationContext, operation sshprotoco
 	add("channel_type", operation.ChannelType)
 	add("request_type", operation.RequestType)
 	add("subsystem", operation.Subsystem)
-	if operation.ChannelType != "" {
-		path += "/channels/" + operation.ChannelType
-	}
-	if operation.RequestType != "" {
-		path += "/requests/" + operation.RequestType
-	}
+	add("direction", operation.Direction)
+	path := extensionOperationPath(sc.target.String(), operation)
 	return operationSpec{
 		name:       "ssh_extension",
 		capability: authz.CapabilitySSHExtension,
@@ -283,5 +258,24 @@ func connectionExtensionOperationSpec(sc *operationContext, operation sshprotoco
 			Extra:     extra,
 		},
 		auditFields: auditFields,
+	}
+}
+
+func extensionOperationPath(targetPath string, operation sshprotocol.Operation) string {
+	switch {
+	case operation.Direction == sshprotocol.DirectionOutbound:
+		return targetPath + "/outbound-channels/" + operation.ChannelType
+	case operation.ChannelType != "" && operation.RequestType != "":
+		path := targetPath + "/channels/" + operation.ChannelType + "/requests/" + operation.RequestType
+		if operation.Subsystem != "" {
+			path += "/subsystems/" + operation.Subsystem
+		}
+		return path
+	case operation.ChannelType != "":
+		return targetPath + "/channels/" + operation.ChannelType
+	case operation.RequestType != "":
+		return targetPath + "/requests/" + operation.RequestType
+	default:
+		return targetPath
 	}
 }

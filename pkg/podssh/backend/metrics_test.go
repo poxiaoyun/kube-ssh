@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
-	"xiaoshiai.cn/kube-ssh/pkg/target"
-	"xiaoshiai.cn/kube-ssh/pkg/x11"
 )
 
 func TestMetricsBackendRecordsResults(t *testing.T) {
@@ -106,8 +104,8 @@ func (b *metricsTestBackend) AgentForward(context.Context, AgentForwardRequest) 
 	return nopAgentForward{}, nil
 }
 
-func (b *metricsTestBackend) X11Forward(context.Context, *target.Target, x11.Request) (x11.Forward, error) {
-	return nil, errors.New("unexpected X11Forward call")
+func (b *metricsTestBackend) Extension(context.Context, ExtensionRequest) (ExtensionProcess, error) {
+	return nil, errors.New("unexpected Extension call")
 }
 
 func (b *metricsTestBackend) SFTP(context.Context, StreamRequest) (int, error) {

@@ -5,27 +5,33 @@ package e2e
 import (
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
-	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 
-func TestX11Forwarding(t *testing.T) {
+func TestExtensionX11RequestAndChannel(t *testing.T) {
+	extensionBinary := buildTestExtension(t)
 	f := NewFrameworkWithOptions(t, FrameworkOptions{
 		GatewayArgs: []string{
 			"--authentication-anonymous",
 			"--authorization-allow-all",
 			"--policy-default-capability", "*",
+			"--extension-root", "/tmp/kube-ssh-e2e-extensions",
 		},
 	})
-	user := f.Namespace + ".shell.app"
+	f.EnsureDefaultFixture()
+	installTestExtension(t, f, extensionBinary)
 
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(f.GatewayPort))
 	client, err := cryptossh.Dial("tcp", address, &cryptossh.ClientConfig{
-		User:            user,
+		User:            f.Namespace + ".shell.app",
 		Auth:            []cryptossh.AuthMethod{cryptossh.Password("anonymous")},
 		HostKeyCallback: cryptossh.InsecureIgnoreHostKey(),
 		Timeout:         30 * time.Second,
@@ -48,7 +54,7 @@ func TestX11Forwarding(t *testing.T) {
 		AuthCookie       string
 		Screen           uint32
 	}{false, "MIT-MAGIC-COOKIE-1", "00112233445566778899aabbccddeeff", 0})
-	ok, err := session.SendRequest(sshprotocol.RequestX11, true, payload)
+	ok, err := session.SendRequest("x11-req", true, payload)
 	if err != nil || !ok {
 		t.Fatalf("x11-req accepted = %v, error = %v", ok, err)
 	}
@@ -71,12 +77,12 @@ func TestX11Forwarding(t *testing.T) {
 	defer channel.Close()
 	go cryptossh.DiscardRequests(requests)
 
-	buf := make([]byte, len("x11-e2e"))
-	if _, err := io.ReadFull(channel, buf); err != nil {
+	buffer := make([]byte, len("x11-e2e"))
+	if _, err := io.ReadFull(channel, buffer); err != nil {
 		t.Fatalf("channel ReadFull() error = %v", err)
 	}
-	if string(buf) != "x11-e2e" {
-		t.Fatalf("channel read = %q", buf)
+	if string(buffer) != "x11-e2e" {
+		t.Fatalf("channel read = %q", buffer)
 	}
 	if _, err := channel.Write([]byte("ok")); err != nil {
 		t.Fatalf("channel Write() error = %v", err)
@@ -86,5 +92,32 @@ func TestX11Forwarding(t *testing.T) {
 	}
 	if err := session.Wait(); err != nil {
 		t.Fatalf("session Wait() error = %v", err)
+	}
+}
+
+func buildTestExtension(t *testing.T) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kube-ssh-e2e-extension")
+	cmd := exec.Command("go", "build", "-trimpath", "-o", path, "./testextension")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build test extension: %v\n%s", err, output)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read test extension: %v", err)
+	}
+	return data
+}
+
+func installTestExtension(t *testing.T, f *Framework, binary []byte) {
+	t.Helper()
+	const extensionDir = "/tmp/kube-ssh-e2e-extensions/requests"
+	script := "mkdir -p " + extensionDir + " && cat > " + extensionDir + "/x11-req && chmod 0755 " + extensionDir + "/x11-req"
+	result := runE2ECommand(60*time.Second, "kubectl", []string{
+		"-n", f.Namespace, "exec", "-i", "shell", "--", "sh", "-c", script,
+	}, strings.NewReader(string(binary)), map[string]string{"KUBECONFIG": f.Kubeconfig})
+	if result.Code != 0 {
+		t.Fatalf("install test extension:\n%s", result.Dump())
 	}
 }

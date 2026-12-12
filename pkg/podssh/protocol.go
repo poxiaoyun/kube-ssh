@@ -3,6 +3,8 @@ package podssh
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 
 	cryptossh "golang.org/x/crypto/ssh"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
@@ -22,6 +24,8 @@ type Protocol struct {
 	defaultShell string
 	envAllowed   func(key string) bool
 	forwards     *clientState
+	extensions   *extensionManager
+	nextSession  atomic.Uint64
 }
 
 // NewProtocol creates a Pod SSH adapter for one authenticated connection.
@@ -33,6 +37,7 @@ func NewProtocol(
 	recorder metrics.StreamRecorder,
 	defaultShell string,
 	envAllowed func(key string) bool,
+	extensionOptions ExtensionOptions,
 ) *Protocol {
 	return &Protocol{
 		ctx:          ctx,
@@ -43,6 +48,7 @@ func NewProtocol(
 		defaultShell: defaultShell,
 		envAllowed:   envAllowed,
 		forwards:     newClientState(),
+		extensions:   newExtensionManager(ctx, tgt, operationBackend, begin, recorder, extensionOptions),
 	}
 }
 
@@ -54,7 +60,7 @@ func (p *Protocol) HandleChannel(conn cryptossh.Conn, channel cryptossh.NewChann
 	case sshprotocol.ChannelDirectTCPIP:
 		p.handleDirectTCPIP(channel)
 	default:
-		_ = channel.Reject(cryptossh.UnknownChannelType, "unsupported channel type")
+		p.handleExtensionChannel(conn, channel)
 	}
 }
 
@@ -65,6 +71,8 @@ func (p *Protocol) HandleGlobalRequest(conn cryptossh.Conn, request *cryptossh.R
 		return p.handleTCPIPForward(conn, request)
 	case sshprotocol.RequestCancelTCPIPForward:
 		return p.handleCancelTCPIPForward(request)
+	case sshprotocol.RequestKeepalive, sshprotocol.RequestNoMoreSessions:
+		return true, nil
 	default:
 		return false, nil
 	}
@@ -72,5 +80,10 @@ func (p *Protocol) HandleGlobalRequest(conn cryptossh.Conn, request *cryptossh.R
 
 // Close releases all remote forwards owned by the connection.
 func (p *Protocol) Close() {
+	p.extensions.Close()
 	p.forwards.Close()
+}
+
+func (p *Protocol) newSessionID() string {
+	return fmt.Sprintf("s-%d", p.nextSession.Add(1))
 }

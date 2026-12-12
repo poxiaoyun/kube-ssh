@@ -166,7 +166,7 @@ func startExternalExecServer(t *testing.T) string {
 		String()
 }
 
-func TestConnectionOperationSpecMapsX11ByTargetKind(t *testing.T) {
+func TestConnectionOperationSpecMapsSSHExtensionPaths(t *testing.T) {
 	pod := &target.Target{
 		Kind: target.KindPod,
 		Options: []target.Option{
@@ -176,30 +176,36 @@ func TestConnectionOperationSpecMapsX11ByTargetKind(t *testing.T) {
 		},
 	}
 	spec := connectionOperationSpec(&operationContext{target: pod}, sshprotocol.Operation{
-		ChannelType:         sshprotocol.ChannelSession,
-		RequestType:         sshprotocol.RequestX11,
-		X11Screen:           10,
-		X11SingleConnection: true,
-	})
-	if spec.capability != authz.CapabilityX11Forward || spec.name != "x11" {
-		t.Fatalf("pod x11 spec = %+v", spec)
-	}
-	if got := spec.attrs.Extra["screen"]; len(got) != 1 || got[0] != "10" {
-		t.Fatalf("screen extra = %#v", got)
-	}
-	if got := spec.attrs.Extra["single_connection"]; len(got) != 1 || got[0] != "true" {
-		t.Fatalf("single extra = %#v", got)
-	}
-	if spec.auditFields["single_connection"] != "true" || spec.auditFields["screen"] != "10" {
-		t.Fatalf("audit fields = %#v", spec.auditFields)
-	}
-
-	external := &target.Target{Kind: target.KindExternalSSH, Options: []target.Option{{Key: "endpoints", Value: "main"}}}
-	spec = connectionOperationSpec(&operationContext{target: external}, sshprotocol.Operation{
 		ChannelType: sshprotocol.ChannelSession,
-		RequestType: sshprotocol.RequestX11,
+		RequestType: "x11-req",
 	})
 	if spec.capability != authz.CapabilitySSHExtension || spec.name != "ssh_extension" {
-		t.Fatalf("external x11 spec = %+v", spec)
+		t.Fatalf("pod extension request spec = %+v", spec)
+	}
+	if want := pod.String() + "/channels/session/requests/x11-req"; spec.attrs.Path != want {
+		t.Fatalf("path = %q, want %q", spec.attrs.Path, want)
+	}
+	if got := spec.attrs.Extra["request_type"]; len(got) != 1 || got[0] != "x11-req" {
+		t.Fatalf("request_type extra = %#v", got)
+	}
+
+	spec = connectionOperationSpec(&operationContext{target: pod}, sshprotocol.Operation{
+		ChannelType: sshprotocol.ChannelSession,
+		RequestType: sshprotocol.RequestSubsystem,
+		Subsystem:   "wayland@xiaoshiai.cn",
+	})
+	if want := pod.String() + "/channels/session/requests/subsystem/subsystems/wayland@xiaoshiai.cn"; spec.attrs.Path != want {
+		t.Fatalf("subsystem path = %q, want %q", spec.attrs.Path, want)
+	}
+
+	spec = connectionOperationSpec(&operationContext{target: pod}, sshprotocol.Operation{
+		ChannelType: "x11",
+		Direction:   sshprotocol.DirectionOutbound,
+	})
+	if want := pod.String() + "/outbound-channels/x11"; spec.attrs.Path != want {
+		t.Fatalf("outbound path = %q, want %q", spec.attrs.Path, want)
+	}
+	if got := spec.attrs.Extra["direction"]; len(got) != 1 || got[0] != sshprotocol.DirectionOutbound {
+		t.Fatalf("direction extra = %#v", got)
 	}
 }

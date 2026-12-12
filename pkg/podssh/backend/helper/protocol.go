@@ -10,18 +10,19 @@ import (
 const ProtocolVersion = "v1alpha1"
 
 const (
-	CommandVersion = "version"
-	CommandServe   = "serve"
-	CommandDial    = "dial"
-	CommandSFTP    = "sftp"
-	CommandSCP     = "scp"
+	CommandVersion       = "version"
+	CommandServe         = "serve"
+	CommandDial          = "dial"
+	CommandSFTP          = "sftp"
+	CommandSCP           = "scp"
+	CommandExecExtension = "exec-extension"
 
 	CapabilityDial          = "dial"
 	CapabilityRemoteForward = "remote-forward"
 	CapabilityAgentForward  = "agent-forward"
-	CapabilityX11Forward    = "x11-forward"
 	CapabilitySFTP          = "sftp"
 	CapabilitySCP           = "scp"
+	CapabilityExecExtension = "exec-extension"
 )
 
 // Manifest is the helper version command's wire representation.
@@ -52,5 +53,5 @@ func CurrentManifest() Manifest {
 
 // Capabilities returns an independent list of the helper's supported operations.
 func Capabilities() []string {
-	return []string{CapabilityDial, CapabilityRemoteForward, CapabilityAgentForward, CapabilityX11Forward, CapabilitySFTP, CapabilitySCP}
+	return []string{CapabilityDial, CapabilityRemoteForward, CapabilityAgentForward, CapabilitySFTP, CapabilitySCP, CapabilityExecExtension}
 }

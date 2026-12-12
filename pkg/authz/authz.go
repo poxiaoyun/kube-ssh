@@ -29,19 +29,25 @@ const (
 	CapabilityLocalForward  Capability = "local_forward"
 	CapabilityRemoteForward Capability = "remote_forward"
 	CapabilityAgentForward  Capability = "agent_forward"
-	CapabilityX11Forward    Capability = "x11_forward"
 	CapabilitySSHExtension  Capability = "ssh_extension"
 )
 
-// ParseCapability validates a capability string.
+// ParseCapability validates a capability name. Built-in names are listed as
+// constants; implementation-defined names are accepted so policy can enable
+// capabilities introduced without changing this package.
 func ParseCapability(value string) (Capability, error) {
-	capability := Capability(value)
-	switch capability {
-	case CapabilityShell, CapabilityExec, CapabilitySCP, CapabilitySFTP, CapabilityLocalForward, CapabilityRemoteForward, CapabilityAgentForward, CapabilityX11Forward, CapabilitySSHExtension:
-		return capability, nil
-	default:
-		return "", fmt.Errorf("unknown capability %q", value)
+	if value == "" {
+		return "", fmt.Errorf("capability is empty")
 	}
+	if len(value) > 128 {
+		return "", fmt.Errorf("capability %q is longer than 128 bytes", value)
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x21 || value[i] > 0x7e {
+			return "", fmt.Errorf("capability %q contains a non-printable byte at %d", value, i)
+		}
+	}
+	return Capability(value), nil
 }
 
 // AttributeResource identifies a resource participating in an authorization

@@ -45,11 +45,8 @@ func (s *Protocol) resolveSession(sess sshprotocol.ServerSession) (sshprotocol.O
 	if socket := sess.AgentForwardSocket(); socket != "" {
 		env = appendEnvOverride(env, sshprotocol.EnvironmentSSHAuthSock, socket)
 	}
-	if session, ok := sess.(x11SessionEnvironment); ok {
-		if display, authority, ok := session.X11Environment(); ok {
-			env = appendEnvOverride(env, "DISPLAY", display)
-			env = appendEnvOverride(env, "XAUTHORITY", authority)
-		}
+	if session, ok := sess.(sessionExtensionEnvironment); ok {
+		env = appendExtensionEnvironment(env, session.ExtensionEnvironment())
 	}
 	if isPty && ptyInfo.Term != "" {
 		env = append(env, "TERM="+ptyInfo.Term)
@@ -127,6 +124,25 @@ func appendEnvOverride(env []string, key, value string) []string {
 		result = append(result, item)
 	}
 	return append(result, prefix+value)
+}
+
+// appendExtensionEnvironment applies extension-provided overrides after the
+// client environment filter so an extension wins for the variables it owns.
+func appendExtensionEnvironment(env, overrides []string) []string {
+	for _, override := range overrides {
+		key, value, ok := strings.Cut(override, "=")
+		if !ok {
+			continue
+		}
+		env = appendEnvOverride(env, key, value)
+	}
+	return env
+}
+
+// sessionExtensionEnvironment is implemented by sessions that received
+// extension environment overrides.
+type sessionExtensionEnvironment interface {
+	ExtensionEnvironment() []string
 }
 
 // windowSizeQueue adapts SSH window events to backend.TerminalSizeQueue.

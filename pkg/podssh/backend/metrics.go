@@ -6,8 +6,6 @@ import (
 
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/target"
-	"xiaoshiai.cn/kube-ssh/pkg/x11"
 )
 
 const (
@@ -15,7 +13,7 @@ const (
 	operationPortForward   = "port_forward"
 	operationRemoteForward = "remote_forward"
 	operationAgentForward  = "agent_forward"
-	operationX11Forward    = "x11_forward"
+	operationExtension     = "ssh_extension"
 	operationSFTP          = "sftp"
 	operationSCP           = "scp"
 )
@@ -61,11 +59,11 @@ func (b *metricsBackend) AgentForward(ctx context.Context, req AgentForwardReque
 	return forward, err
 }
 
-func (b *metricsBackend) X11Forward(ctx context.Context, target *target.Target, req x11.Request) (x11.Forward, error) {
+func (b *metricsBackend) Extension(ctx context.Context, req ExtensionRequest) (ExtensionProcess, error) {
 	start := time.Now()
-	forward, err := b.next.X11Forward(ctx, target, req)
-	b.recorder.BackendOperationFinished(operationX11Forward, errorResult(err), time.Since(start))
-	return forward, err
+	process, err := b.next.Extension(ctx, req)
+	b.recorder.BackendOperationFinished(operationExtension, errorResult(err), time.Since(start))
+	return process, err
 }
 
 func (b *metricsBackend) SFTP(ctx context.Context, req StreamRequest) (int, error) {

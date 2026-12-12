@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
+	"xiaoshiai.cn/kube-ssh/pkg/extension"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	webhookclient "xiaoshiai.cn/kube-ssh/pkg/webhook"
@@ -32,11 +33,30 @@ type Options struct {
 	Authentication     AuthenticationOptions `json:"authentication,omitempty"`
 	Authorization      AuthorizationOptions  `json:"authorization,omitempty"`
 	SSHProxy           SSHProxyOptions       `json:"sshProxy,omitempty"`
+	Extension          ExtensionOptions      `json:"extension,omitempty"`
 }
 
 // SSHProxyOptions configures outbound SSH transport establishment.
 type SSHProxyOptions struct {
 	ConnectTimeout time.Duration `json:"connectTimeout,omitempty"`
+}
+
+// ExtensionOptions configures container-side SSH extensions for Pod targets.
+type ExtensionOptions struct {
+	// ExtensionRoots lists container extension roots in search order. An empty
+	// list uses the helper defaults.
+	ExtensionRoots []string `json:"extensionRoots,omitempty"`
+	// EnvOverrides lists environment names an extension may inject into a
+	// later shell or exec in the same SSH session.
+	EnvOverrides []string `json:"envOverrides,omitempty"`
+	// MaxOutboundStreams bounds concurrently active extension-initiated
+	// channels on one SSH connection.
+	MaxOutboundStreams int `json:"maxOutboundStreams,omitempty"`
+	// StartTimeout bounds extension startup and the ext.hello handshake.
+	StartTimeout time.Duration `json:"startTimeout,omitempty"`
+	// GracePeriod is the interval between SIGTERM and SIGKILL for an extension
+	// process group.
+	GracePeriod time.Duration `json:"gracePeriod,omitempty"`
 }
 
 // PodSSHOptions selects the transport used by Pod SSH.
@@ -136,6 +156,13 @@ func NewDefaultOptions() *Options {
 		Authentication: AuthenticationOptions{
 			Methods: []string{"publickey", "password"},
 			Webhook: webhookclient.Options{Timeout: webhookclient.DefaultTimeout},
+		},
+		Extension: ExtensionOptions{
+			ExtensionRoots:     extension.DefaultExtensionRoots(),
+			EnvOverrides:       []string{"DISPLAY", "XAUTHORITY"},
+			MaxOutboundStreams: 64,
+			StartTimeout:       30 * time.Second,
+			GracePeriod:        5 * time.Second,
 		},
 		Authorization: AuthorizationOptions{
 			AllowAll: true,

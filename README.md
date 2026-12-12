@@ -4,7 +4,15 @@ kube-ssh exposes Kubernetes workloads through standard OpenSSH clients. It can
 either provide SSH semantics for containers without `sshd`, or proxy the full
 SSH protocol to an existing upstream `sshd`.
 
-See the [changelog](CHANGELOG.md) for release changes and upgrade notes.
+## Documentation
+
+- [DESIGN.md](DESIGN.md): architecture, protocol behavior, authorization, and
+  operational design.
+- [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md): container extension protocol,
+  extension layout, and `ssh_extension` contract.
+- [DEVELOPMENT.md](DEVELOPMENT.md): build, generation, test, and release
+  workflows.
+- [CHANGELOG.md](CHANGELOG.md): release changes and upgrade notes.
 
 ## Architecture
 
@@ -73,7 +81,7 @@ probes instead.
 | Dynamic forwarding / SOCKS (`direct-tcpip`)                                | OpenSSH client SOCKS over local forwarding              |
 | Remote port forwarding (`tcpip-forward` / `forwarded-tcpip`)               | Listener through `kube-ssh-helper`                      |
 | Agent forwarding (`auth-agent-req@openssh.com` / `auth-agent@openssh.com`) | Agent socket through `kube-ssh-helper`                  |
-| X11 forwarding (`x11-req` / `x11`)                                         | Pod display through `kube-ssh-helper`; External through `ssh_extension` |
+| X11 forwarding (`x11-req` / `x11`)                                         | External through `ssh_extension`; Pod through a container extension |
 | `ssh-copy-id` / `authorized_keys` enrollment                               | Not supported; credentials are managed through `Access` |
 
 The table describes the SSH capabilities exposed to clients. With the `cri` transport,
@@ -81,8 +89,11 @@ CRI exec/port-forward replaces the corresponding API-server transport, while
 `kube-ssh-helper` continues to provide the application-layer capabilities.
 For External Access, these protocol operations are forwarded to the upstream
 sshd after authorization; unknown channel/request extensions additionally
-require the `ssh_extension` capability. X11 forwarding on External targets
-also requires `X11Forwarding yes` and `xauth` on the upstream sshd.
+require the `ssh_extension` capability. Pod targets route unknown session
+requests, subsystems, and channels to the matching executable under the
+container extension roots. X11 forwarding on External targets also requires
+`X11Forwarding yes` and `xauth` on the upstream sshd; Pod X11 forwarding
+requires a container `requests/x11-req` extension and `ssh_extension`.
 
 ## SSH Proxy
 
@@ -556,8 +567,11 @@ An empty capability policy inherits the gateway defaults. Set
 | `local_forward`  | Pod-local, network, and dynamic/SOCKS forwarding (`direct-tcpip`) |
 | `remote_forward` | Remote listeners (`tcpip-forward`)                                |
 | `agent_forward`  | SSH agent forwarding                                              |
-| `x11_forward`    | Pod X11 forwarding; default off                                   |
-| `ssh_extension`  | Unknown SSH channel/request extensions for External Access        |
+| `ssh_extension`  | Unknown SSH channel/request extensions and Pod container extensions |
+
+Capability allowlists also accept implementation-defined names. The gateway
+grants such a name only when an operation emits it; the built-in list above is
+the current known set, not a closed schema enum.
 
 ```yaml
 capabilities:

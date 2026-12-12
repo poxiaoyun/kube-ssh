@@ -33,7 +33,14 @@ func TestParseCapabilities(t *testing.T) {
 		}
 	}
 
-	if _, err := parseCapabilities([]string{"bad"}); err == nil {
+	custom, err := parseCapabilities([]string{"vendor_capability"})
+	if err != nil {
+		t.Fatalf("parseCapabilities(vendor_capability) error = %v", err)
+	}
+	if len(custom) != 1 || custom[0] != authz.Capability("vendor_capability") {
+		t.Fatalf("custom capabilities = %v", custom)
+	}
+	if _, err := parseCapabilities([]string{""}); err == nil {
 		t.Fatal("parseCapabilities() error = nil, want error")
 	}
 }

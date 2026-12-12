@@ -94,7 +94,7 @@ func (a *KubernetesSARAuthorizer) Authorize(ctx context.Context, req Request) (D
 
 func kubernetesSARSubresource(attrs Attributes) (string, bool) {
 	switch Capability(attrs.Action) {
-	case CapabilityShell, CapabilityExec, CapabilitySFTP, CapabilitySCP, CapabilityRemoteForward, CapabilityAgentForward, CapabilityX11Forward:
+	case CapabilityShell, CapabilityExec, CapabilitySFTP, CapabilitySCP, CapabilityRemoteForward, CapabilityAgentForward, CapabilitySSHExtension:
 		return kubernetesSubresourceExec, true
 	case CapabilityLocalForward:
 		if isKubernetesPodLocalForwardHost(extraValue(attrs.Extra, "destination_host")) {

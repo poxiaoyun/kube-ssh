@@ -98,15 +98,25 @@ func TestParseCapability(t *testing.T) {
 	if capability != CapabilityAgentForward {
 		t.Fatalf("capability = %q, want agent_forward", capability)
 	}
-	x11Capability, err := ParseCapability("x11_forward")
+	extensionsCapability, err := ParseCapability("ssh_extension")
 	if err != nil {
-		t.Fatalf("ParseCapability(x11_forward) error = %v", err)
+		t.Fatalf("ParseCapability(ssh_extension) error = %v", err)
 	}
-	if x11Capability != CapabilityX11Forward {
-		t.Fatalf("capability = %q, want x11_forward", x11Capability)
+	if extensionsCapability != CapabilitySSHExtension {
+		t.Fatalf("capability = %q, want ssh_extension", extensionsCapability)
 	}
-	if _, err := ParseCapability("unknown"); err == nil {
-		t.Fatal("ParseCapability() error = nil, want error")
+	custom, err := ParseCapability("vendor_capability")
+	if err != nil {
+		t.Fatalf("ParseCapability(vendor_capability) error = %v", err)
+	}
+	if custom != Capability("vendor_capability") {
+		t.Fatalf("capability = %q, want vendor_capability", custom)
+	}
+	if _, err := ParseCapability(""); err == nil {
+		t.Fatal("ParseCapability(empty) error = nil, want error")
+	}
+	if _, err := ParseCapability("bad capability"); err == nil {
+		t.Fatal("ParseCapability(with space) error = nil, want error")
 	}
 }
 

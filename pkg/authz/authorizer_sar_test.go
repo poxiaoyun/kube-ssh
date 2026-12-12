@@ -26,7 +26,7 @@ func TestKubernetesSARAuthorizerMapsCapabilities(t *testing.T) {
 		{name: "scp", capability: CapabilitySCP, wantSubresource: kubernetesSubresourceExec},
 		{name: "remote forward", capability: CapabilityRemoteForward, wantSubresource: kubernetesSubresourceExec},
 		{name: "agent forward", capability: CapabilityAgentForward, wantSubresource: kubernetesSubresourceExec},
-		{name: "x11 forward", capability: CapabilityX11Forward, wantSubresource: kubernetesSubresourceExec},
+		{name: "ssh extension", capability: CapabilitySSHExtension, wantSubresource: kubernetesSubresourceExec},
 		{
 			name:            "local forward pod local",
 			capability:      CapabilityLocalForward,

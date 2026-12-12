@@ -135,7 +135,7 @@ const (
 	StreamKindDirectTCPIP   = "direct_tcpip"
 	StreamKindRemoteForward = "remote_forward"
 	StreamKindAgentForward  = "agent_forward"
-	StreamKindX11           = "x11"
+	StreamKindSSHExtension  = "ssh_extension"
 
 	StreamDirectionClientToBackend = "client_to_backend"
 	StreamDirectionBackendToClient = "backend_to_client"

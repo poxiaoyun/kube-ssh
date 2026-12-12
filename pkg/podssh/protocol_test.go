@@ -112,7 +112,7 @@ func startPodSSHServer(t *testing.T, executor backend.Backend, begin sshprotocol
 					return
 				}
 				defer conn.Close()
-				protocol := podssh.NewProtocol(ctx, &target.Target{Kind: target.KindPod, Options: []target.Option{{Key: "namespaces", Value: "default"}, {Key: "pods", Value: "notebook"}}}, executor, begin, metrics.NopRecorder{}, "/bin/sh", func(key string) bool { return key == "LANG" })
+				protocol := podssh.NewProtocol(ctx, &target.Target{Kind: target.KindPod, Options: []target.Option{{Key: "namespaces", Value: "default"}, {Key: "pods", Value: "notebook"}}}, executor, begin, metrics.NopRecorder{}, "/bin/sh", func(key string) bool { return key == "LANG" }, podssh.ExtensionOptions{})
 				defer protocol.Close()
 				handlers.Go(func() {
 					for request := range requests {

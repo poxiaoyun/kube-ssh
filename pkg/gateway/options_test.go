@@ -2,11 +2,11 @@ package gateway
 
 import "testing"
 
-func TestDefaultCapabilitiesExcludeX11Forward(t *testing.T) {
+func TestDefaultOptionsExcludeSSHExtension(t *testing.T) {
 	opts := NewDefaultOptions()
 	for _, capability := range opts.Policy.Defaults.Capabilities {
-		if capability == "x11_forward" {
-			t.Fatal("default capabilities include x11_forward")
+		if capability == "ssh_extension" {
+			t.Fatal("default capabilities include ssh_extension")
 		}
 	}
 	foundWildcard := false
@@ -17,5 +17,11 @@ func TestDefaultCapabilitiesExcludeX11Forward(t *testing.T) {
 	}
 	if !foundWildcard {
 		t.Fatal("default limits do not include wildcard")
+	}
+	if opts.Extension.MaxOutboundStreams != 64 {
+		t.Fatalf("default max outbound streams = %d, want 64", opts.Extension.MaxOutboundStreams)
+	}
+	if len(opts.Extension.EnvOverrides) != 2 || opts.Extension.EnvOverrides[0] != "DISPLAY" || opts.Extension.EnvOverrides[1] != "XAUTHORITY" {
+		t.Fatalf("default extension env overrides = %#v", opts.Extension.EnvOverrides)
 	}
 }

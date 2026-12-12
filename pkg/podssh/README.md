@@ -8,6 +8,9 @@ request for that connection to the protocol and call `Close` when the
 connection ends.
 
 The adapter implements shell, exec, SFTP, SCP, direct TCP/IP, remote forwarding,
-agent forwarding, X11 forwarding, PTY, environment, signal, and window-change
-behavior. It rejects unsupported protocol messages and never connects to an
+agent forwarding, container extensions, PTY, environment, signal, and
+window-change behavior. Non-built-in session requests, subsystems, and channels
+route to an executable under the configured extension roots; extension
+environment overrides are injected into later shell or exec commands in the
+same session. It rejects unsupported protocol messages and never connects to an
 upstream SSH endpoint.

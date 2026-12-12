@@ -385,7 +385,9 @@ type LocalSecretKeyRef struct {
 type CapabilityPolicy struct {
 	// Allow is the list of SSH capabilities allowed for this credential. Omitted
 	// or empty inherits the gateway defaults, which exclude ssh_extension unless
-	// it is explicitly enabled.
+	// it is explicitly enabled. Built-in capability names are listed on
+	// Capability; implementation-defined names are also accepted so new
+	// capabilities do not require a CRD schema change.
 	//
 	// +listType=set
 	Allow []Capability `json:"allow,omitempty"`
@@ -399,9 +401,11 @@ type CapabilityPolicy struct {
 	RemoteForward *RemoteForwardPolicy `json:"remoteForward,omitempty"`
 }
 
-// Capability is an SSH operation type.
+// Capability is an SSH operation type. The constants below name the built-in
+// capabilities. Policy may also carry implementation-defined names so new
+// capabilities can be introduced without changing the CRD schema.
 //
-// +kubebuilder:validation:Enum=shell;exec;scp;sftp;local_forward;remote_forward;agent_forward;x11_forward;ssh_extension
+// +kubebuilder:validation:MinLength=1
 type Capability string
 
 const (
@@ -412,7 +416,6 @@ const (
 	CapabilityLocalForward  Capability = "local_forward"
 	CapabilityRemoteForward Capability = "remote_forward"
 	CapabilityAgentForward  Capability = "agent_forward"
-	CapabilityX11Forward    Capability = "x11_forward"
 	CapabilitySSHExtension  Capability = "ssh_extension"
 )
 

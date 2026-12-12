@@ -4,10 +4,10 @@ package backend
 import (
 	"context"
 	"io"
+	"time"
 
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
-	"xiaoshiai.cn/kube-ssh/pkg/x11"
 )
 
 // TerminalSize is the PTY window size.
@@ -121,6 +121,33 @@ type HelperExecRequest struct {
 	Command    []string
 }
 
+// ExtensionRequest describes one container extension process. ExtensionRoots is
+// the resolved search order owned by gateway configuration; an empty list uses
+// the helper defaults.
+type ExtensionRequest struct {
+	Target         *target.Target
+	Kind           string
+	Name           string
+	ExtensionRoots []string
+	GracePeriod    time.Duration
+}
+
+// ExtensionProcess owns one running container extension and its protocol
+// stream. Stdin and Stdout carry the extension protocol; Stderr carries
+// diagnostics only and is exposed after the process ends.
+type ExtensionProcess interface {
+	// Stdin writes the extension protocol to the process.
+	Stdin() io.WriteCloser
+	// Stdout reads the extension protocol from the process.
+	Stdout() io.ReadCloser
+	// Stderr returns the diagnostics collected so far.
+	Stderr() string
+	// Wait blocks until the process ends and reports its terminal error.
+	Wait() error
+	// Close releases the process and its transport. It is idempotent.
+	Close() error
+}
+
 // Backend executes operations against already-resolved targets.
 type Backend interface {
 	// Exec runs one command or shell in the target container.
@@ -132,9 +159,9 @@ type Backend interface {
 	RemoteForward(ctx context.Context, req RemoteForwardRequest) (RemoteForward, error)
 	// AgentForward opens a target-local agent socket.
 	AgentForward(ctx context.Context, req AgentForwardRequest) (AgentForward, error)
-	// X11Forward provisions a target-local display and its Xauthority file.
-	// The forward accepts application connections and owns its helper session.
-	X11Forward(ctx context.Context, target *target.Target, req x11.Request) (x11.Forward, error)
+	// Extension starts one container extension entry and returns its stdio
+	// transport. The caller owns the returned process.
+	Extension(ctx context.Context, req ExtensionRequest) (ExtensionProcess, error)
 
 	// SFTP serves one SFTP subsystem session.
 	SFTP(ctx context.Context, req StreamRequest) (int, error)

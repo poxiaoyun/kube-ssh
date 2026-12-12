@@ -33,6 +33,8 @@ func main() {
 		err = helper.RunSFTP(ctx, os.Stdin, os.Stdout)
 	case helper.CommandSCP:
 		err = helper.RunSCP(ctx, os.Args[2:], os.Stdin, os.Stdout)
+	case helper.CommandExecExtension:
+		err = helper.RunExecExtension(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	default:
 		err = fmt.Errorf("unsupported helper command: %s", command)
 	}

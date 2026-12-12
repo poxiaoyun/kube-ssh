@@ -96,19 +96,15 @@ spec:
                           description: |-
                             Allow is the list of SSH capabilities allowed for this credential. Omitted
                             or empty inherits the gateway defaults, which exclude ssh_extension unless
-                            it is explicitly enabled.
+                            it is explicitly enabled. Built-in capability names are listed on
+                            Capability; implementation-defined names are also accepted so new
+                            capabilities do not require a CRD schema change.
                           items:
-                            description: Capability is an SSH operation type.
-                            enum:
-                            - shell
-                            - exec
-                            - scp
-                            - sftp
-                            - local_forward
-                            - remote_forward
-                            - agent_forward
-                            - x11_forward
-                            - ssh_extension
+                            description: |-
+                              Capability is an SSH operation type. The constants below name the built-in
+                              capabilities. Policy may also carry implementation-defined names so new
+                              capabilities can be introduced without changing the CRD schema.
+                            minLength: 1
                             type: string
                           type: array
                           x-kubernetes-list-type: set

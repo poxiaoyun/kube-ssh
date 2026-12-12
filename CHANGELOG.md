@@ -4,11 +4,17 @@
 
 ### Added
 
-- Add opt-in Pod X11 forwarding through `x11_forward` and `kube-ssh-helper`.
-  External Access continues to use `ssh_extension` for upstream X11.
+- Add container extensions for Pod SSH. `kube-ssh-helper exec-extension` hosts
+  executables from the extension roots and routes non-built-in session
+  requests, subsystems, and channels through one yamux protocol.
+- Add `ext.hello` protocol negotiation, extension-provided environment
+  overrides, and extension-initiated channels toward the SSH client.
 
 ### Changed
 
+- Route Pod X11 forwarding through a container `requests/x11-req` extension and
+  the `ssh_extension` capability. External Access continues to pass X11 through
+  `ssh_extension`.
 - Replace mutual TLS node authentication with selectable `kubernetes`,
   `oidc`, and `signed` modes. The `kubernetes` mode validates the gateway's
   projected ServiceAccount token with the in-cluster JWKS endpoint.
@@ -23,6 +29,9 @@
 
 ### Removed
 
+- `x11_forward`, the built-in `pkg/x11` display implementation, and the
+  `kube-ssh-helper` X11 capability. Pod extension authorization now maps to
+  `pods/exec` (create) through `ssh_extension`.
 - Mutual TLS client authentication and its flags: `--cri-cert-file`,
   `--cri-key-file`, `--tls-ca-file`, and `--tls-client-name`.
 - `kubeSsh.node.expectedClientName` and the shared node/gateway certificate
