@@ -31,12 +31,6 @@ const (
 	RequestNoMoreSessions     = "no-more-sessions@openssh.com"
 )
 
-// Operation directions distinguish client-initiated operations from channels
-// an extension asks the gateway to open toward the SSH client.
-const (
-	DirectionOutbound = "outbound"
-)
-
 // SubsystemSFTP is the standard SSH file-transfer subsystem name.
 const SubsystemSFTP = "sftp"
 
@@ -61,7 +55,6 @@ type Operation struct {
 	RequestType     string
 	Command         string
 	Subsystem       string
-	Direction       string
 	DestinationHost string
 	DestinationPort uint32
 	OriginHost      string

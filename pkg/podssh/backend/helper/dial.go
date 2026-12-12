@@ -3,18 +3,15 @@ package helper
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"strconv"
 
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 )
 
-// RunDial connects stdin and stdout to a TCP endpoint, preserving half-close in
-// both directions. It owns both streams; Close must unblock their pending I/O.
-func RunDial(ctx context.Context, host string, port uint, stdin io.ReadCloser, stdout io.WriteCloser) error {
-	stdio := newStdioConn(stdin, stdout)
-	defer stdio.Close()
+// RunDial connects one bidirectional stream to a TCP endpoint, preserving
+// half-close in both directions. The stream's Close must unblock pending I/O.
+func RunDial(ctx context.Context, host string, port uint, conn ioproxy.HalfCloser) error {
 	if host == "" {
 		return fmt.Errorf("host is required")
 	}
@@ -23,9 +20,9 @@ func RunDial(ctx context.Context, host string, port uint, stdin io.ReadCloser, s
 	}
 
 	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)))
+	tcpConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)))
 	if err != nil {
 		return err
 	}
-	return ioproxy.Proxy(ctx, conn.(*net.TCPConn), stdio)
+	return ioproxy.Proxy(ctx, tcpConn.(*net.TCPConn), conn)
 }

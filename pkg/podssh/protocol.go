@@ -4,6 +4,7 @@ package podssh
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	cryptossh "golang.org/x/crypto/ssh"
@@ -16,16 +17,17 @@ import (
 // Protocol terminates SSH protocol messages and executes accepted operations
 // through the Pod backend.
 type Protocol struct {
-	ctx          context.Context
-	target       *target.Target
-	backend      backend.Backend
-	begin        sshprotocol.BeginOperationFunc
-	metrics      metrics.StreamRecorder
-	defaultShell string
-	envAllowed   func(key string) bool
-	forwards     *clientState
-	extensions   *extensionManager
-	nextSession  atomic.Uint64
+	ctx            context.Context
+	target         *target.Target
+	backend        backend.Backend
+	begin          sshprotocol.BeginOperationFunc
+	metrics        metrics.StreamRecorder
+	defaultShell   string
+	envAllowed     func(key string) bool
+	extensions     *extensionManager
+	nextSession    atomic.Uint64
+	remoteMu       sync.Mutex
+	remoteForwards map[string]remoteForwardState
 }
 
 // NewProtocol creates a Pod SSH adapter for one authenticated connection.
@@ -40,15 +42,15 @@ func NewProtocol(
 	extensionOptions ExtensionOptions,
 ) *Protocol {
 	return &Protocol{
-		ctx:          ctx,
-		target:       tgt,
-		backend:      operationBackend,
-		begin:        begin,
-		metrics:      recorder,
-		defaultShell: defaultShell,
-		envAllowed:   envAllowed,
-		forwards:     newClientState(),
-		extensions:   newExtensionManager(ctx, tgt, operationBackend, begin, recorder, extensionOptions),
+		ctx:            ctx,
+		target:         tgt,
+		backend:        operationBackend,
+		begin:          begin,
+		metrics:        recorder,
+		defaultShell:   defaultShell,
+		envAllowed:     envAllowed,
+		remoteForwards: make(map[string]remoteForwardState),
+		extensions:     newExtensionManager(ctx, tgt, operationBackend, recorder, extensionOptions),
 	}
 }
 
@@ -58,7 +60,7 @@ func (p *Protocol) HandleChannel(conn cryptossh.Conn, channel cryptossh.NewChann
 	case sshprotocol.ChannelSession:
 		p.handleSessionChannel(conn, channel)
 	case sshprotocol.ChannelDirectTCPIP:
-		p.handleDirectTCPIP(channel)
+		p.handleDirectTCPIP(conn, channel)
 	default:
 		p.handleExtensionChannel(conn, channel)
 	}
@@ -70,7 +72,7 @@ func (p *Protocol) HandleGlobalRequest(conn cryptossh.Conn, request *cryptossh.R
 	case sshprotocol.RequestTCPIPForward:
 		return p.handleTCPIPForward(conn, request)
 	case sshprotocol.RequestCancelTCPIPForward:
-		return p.handleCancelTCPIPForward(request)
+		return p.handleCancelTCPIPForward(conn, request)
 	case sshprotocol.RequestKeepalive, sshprotocol.RequestNoMoreSessions:
 		return true, nil
 	default:
@@ -81,7 +83,7 @@ func (p *Protocol) HandleGlobalRequest(conn cryptossh.Conn, request *cryptossh.R
 // Close releases all remote forwards owned by the connection.
 func (p *Protocol) Close() {
 	p.extensions.Close()
-	p.forwards.Close()
+	p.closeRemoteForwards()
 }
 
 func (p *Protocol) newSessionID() string {

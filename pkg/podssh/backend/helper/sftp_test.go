@@ -19,7 +19,7 @@ func TestRunSFTPCancellationInterruptsStdio(t *testing.T) {
 			defer input.Close()
 			defer output.Close()
 			done := make(chan error, 1)
-			go func() { done <- helper.RunSFTP(ctx, stdin, stdout) }()
+			go func() { done <- helper.RunSFTP(ctx, &testHalfCloser{reader: stdin, writer: stdout}) }()
 			if blocked == "write" {
 				// SSH_FXP_INIT requests version 3. The output pipe has no reader,
 				// so its version reply cannot complete before cancellation.

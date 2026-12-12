@@ -52,8 +52,6 @@ type ExtensionOptions struct {
 	// MaxOutboundStreams bounds concurrently active extension-initiated
 	// channels on one SSH connection.
 	MaxOutboundStreams int `json:"maxOutboundStreams,omitempty"`
-	// StartTimeout bounds extension startup and the ext.hello handshake.
-	StartTimeout time.Duration `json:"startTimeout,omitempty"`
 	// GracePeriod is the interval between SIGTERM and SIGKILL for an extension
 	// process group.
 	GracePeriod time.Duration `json:"gracePeriod,omitempty"`
@@ -161,7 +159,6 @@ func NewDefaultOptions() *Options {
 			ExtensionRoots:     extension.DefaultExtensionRoots(),
 			EnvOverrides:       []string{"DISPLAY", "XAUTHORITY"},
 			MaxOutboundStreams: 64,
-			StartTimeout:       30 * time.Second,
 			GracePeriod:        5 * time.Second,
 		},
 		Authorization: AuthorizationOptions{

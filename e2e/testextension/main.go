@@ -13,15 +13,15 @@ import (
 	"syscall"
 
 	cryptossh "golang.org/x/crypto/ssh"
-	"xiaoshiai.cn/kube-ssh/pkg/extension"
+	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	handler := &handler{listeners: make(map[string]net.Listener)}
-	err := extension.Serve(ctx, os.Stdin, os.Stdout, handler)
+	handler := &handler{listeners: make(map[string]listenerState)}
+	err := protocol.Serve(ctx, protocol.NewStdioConn(os.Stdin, os.Stdout), handler)
 	handler.Close()
 	if err != nil {
 		os.Exit(2)
@@ -30,24 +30,29 @@ func main() {
 
 type handler struct {
 	mu        sync.Mutex
-	listeners map[string]net.Listener
+	listeners map[string]listenerState
 }
 
-func (h *handler) HandleRequest(ctx context.Context, conn extension.ServerConn, input extension.RequestInput) extension.RequestReply {
+type listenerState struct {
+	listener  net.Listener
+	channelID uint32
+}
+
+func (h *handler) HandleRequest(ctx context.Context, conn protocol.ServerConn, input protocol.RequestInput) protocol.RequestReply {
 	if input.RequestType != "x11-req" {
-		return extension.RequestReply{}
+		return protocol.RequestReply{}
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return extension.RequestReply{}
+		return protocol.RequestReply{}
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	display := "127.0.0.1:" + strconv.Itoa(port-6000) + ".0"
 	h.mu.Lock()
-	h.listeners[input.SessionID] = listener
+	h.listeners[input.SessionID] = listenerState{listener: listener, channelID: input.ChannelID}
 	h.mu.Unlock()
-	go h.accept(ctx, conn, listener)
-	return extension.RequestReply{
+	go h.accept(ctx, conn, listener, input.ChannelID)
+	return protocol.RequestReply{
 		Accepted: true,
 		EnvOverrides: map[string]string{
 			"DISPLAY":    display,
@@ -58,23 +63,23 @@ func (h *handler) HandleRequest(ctx context.Context, conn extension.ServerConn, 
 
 func (h *handler) HandleSessionClosed(sessionID string) {
 	h.mu.Lock()
-	listener := h.listeners[sessionID]
+	state := h.listeners[sessionID]
 	delete(h.listeners, sessionID)
 	h.mu.Unlock()
-	if listener != nil {
-		_ = listener.Close()
+	if state.listener != nil {
+		_ = state.listener.Close()
 	}
 }
 
-func (h *handler) HandleStream(_ context.Context, _ extension.ServerConn, _ extension.StreamOpenHeader, stream *extension.Stream) {
-	_ = extension.WriteFrame(stream, extension.StreamAck{OK: false, Error: "unsupported stream"})
+func (h *handler) HandleChannelOpen(_ context.Context, _ protocol.ServerConn, channel *protocol.IncomingChannel) {
+	_ = channel.Reject(protocol.ErrorNotFound, "unsupported channel")
 }
 
 func (h *handler) Close() {
 	h.mu.Lock()
 	listeners := make([]net.Listener, 0, len(h.listeners))
-	for _, listener := range h.listeners {
-		listeners = append(listeners, listener)
+	for _, state := range h.listeners {
+		listeners = append(listeners, state.listener)
 	}
 	h.listeners = nil
 	h.mu.Unlock()
@@ -83,7 +88,7 @@ func (h *handler) Close() {
 	}
 }
 
-func (h *handler) accept(ctx context.Context, conn extension.ServerConn, listener net.Listener) {
+func (h *handler) accept(ctx context.Context, conn protocol.ServerConn, listener net.Listener, channelID uint32) {
 	for {
 		application, err := listener.Accept()
 		if err != nil {
@@ -95,14 +100,15 @@ func (h *handler) accept(ctx context.Context, conn extension.ServerConn, listene
 			if !ok {
 				return
 			}
-			stream, err := conn.OpenChannel(ctx, "x11", cryptossh.Marshal(struct {
+			remote, err := conn.OpenChannel(ctx, channelID, "x11", cryptossh.Marshal(struct {
 				OriginHost string
 				OriginPort uint32
 			}{OriginHost: "127.0.0.1", OriginPort: 0}))
 			if err != nil {
 				return
 			}
-			_ = ioproxy.Proxy(ctx, applicationConn, stream)
+			defer remote.Close()
+			_ = ioproxy.Proxy(ctx, applicationConn, remote)
 		}()
 	}
 }

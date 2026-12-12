@@ -7,11 +7,21 @@
 - Add container extensions for Pod SSH. `kube-ssh-helper exec-extension` hosts
   executables from the extension roots and routes non-built-in session
   requests, subsystems, and channels through one yamux protocol.
-- Add `ext.hello` protocol negotiation, extension-provided environment
-  overrides, and extension-initiated channels toward the SSH client.
+- Add the standalone `extension-protocol` module with a binary channel protocol
+  and a high-level client/server API. Frames use variable-length integers and
+  TLV fields.
 
 ### Changed
 
+- Route SFTP, SCP, local dialing, agent forwarding, and remote forwarding
+  through the helper's built-in extension core. These built-ins now use the
+  same yamux extension streams and reverse channel flow as external
+  extensions while keeping their own authorization capabilities.
+- Replace JSON extension control messages and stream headers with the binary
+  `extension-protocol` wire format. Extension callers use `Client`, `Request`, and
+  `OpenChannel` instead of encoding frames.
+- Bump the helper protocol to `v2alpha1`. The helper advertises only
+  `exec-extension`.
 - Route Pod X11 forwarding through a container `requests/x11-req` extension and
   the `ssh_extension` capability. External Access continues to pass X11 through
   `ssh_extension`.
@@ -29,6 +39,8 @@
 
 ### Removed
 
+- Helper `serve`, `dial`, `sftp`, and `scp` subcommands, the SPDY helper
+  client and server, and `pkg/spdyrpc`.
 - `x11_forward`, the built-in `pkg/x11` display implementation, and the
   `kube-ssh-helper` X11 capability. Pod extension authorization now maps to
   `pods/exec` (create) through `ssh_extension`.

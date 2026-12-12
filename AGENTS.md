@@ -5,6 +5,8 @@
 - Before changing SSH protocol handling, the Pod backend, container extension
   wiring, authentication, authorization, audit, or deployment, read
   [DESIGN.md](DESIGN.md) and [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md).
+  The extension wire contract is
+  [extension-protocol/PROTOCOL.md](extension-protocol/PROTOCOL.md).
 - Before designing a module, an interface, or a cross-package flow, read
   [skills/design/SKILL.md](skills/design/SKILL.md).
 - Before moving, splitting, or deleting code, configuration, schema, or
@@ -16,7 +18,7 @@
 
 - `gateway` is the composition root. `podssh` and `sshproxy` are connection
   protocol adapters. `podssh/backend` and the helper are below them. The
-  extension wire protocol and extension SDK stay independent of gateway
+  extension wire protocol and extension client/server stay independent of gateway
   packages.
 - Each fact has one owner and one mutation path. Read it through that owner;
   do not maintain a second writable copy.

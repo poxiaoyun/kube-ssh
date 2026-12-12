@@ -47,12 +47,12 @@ func TestHelperPrepareTreatsSuccessfulCacheEntryAsAuthoritative(t *testing.T) {
 		return nil
 	}
 
-	first, err := manager.prepare(context.Background(), "container", helperpkg.CapabilitySFTP)
+	first, err := manager.prepare(context.Background(), "container", helperpkg.CapabilityExecExtension)
 	if err != nil {
 		t.Fatalf("first prepare() error = %v", err)
 	}
 	rejectProbe.Store(true)
-	second, err := manager.prepare(context.Background(), "container", helperpkg.CapabilitySFTP)
+	second, err := manager.prepare(context.Background(), "container", helperpkg.CapabilityExecExtension)
 	if err != nil {
 		t.Fatalf("second prepare() error = %v", err)
 	}
@@ -85,7 +85,7 @@ func TestHelperPrepareCacheIsBounded(t *testing.T) {
 	}
 
 	for _, containerID := range []string{"first", "second", "first"} {
-		if _, err := manager.prepare(context.Background(), containerID, helperpkg.CapabilitySFTP); err != nil {
+		if _, err := manager.prepare(context.Background(), containerID, helperpkg.CapabilityExecExtension); err != nil {
 			t.Fatalf("prepare(%q) error = %v", containerID, err)
 		}
 	}
@@ -127,7 +127,7 @@ func TestHelperPrepareCoalescesInjectionAndLetsWaitersCancel(t *testing.T) {
 
 	ownerDone := make(chan error, 1)
 	go func() {
-		_, err := manager.prepare(context.Background(), "container", helperpkg.CapabilitySFTP)
+		_, err := manager.prepare(context.Background(), "container", helperpkg.CapabilityExecExtension)
 		ownerDone <- err
 	}()
 	<-injectionStarted
@@ -139,7 +139,7 @@ func TestHelperPrepareCoalescesInjectionAndLetsWaitersCancel(t *testing.T) {
 	for range waiters {
 		go func() {
 			waitersReady.Done()
-			_, err := manager.prepare(context.Background(), "container", helperpkg.CapabilitySFTP)
+			_, err := manager.prepare(context.Background(), "container", helperpkg.CapabilityExecExtension)
 			waiterDone <- err
 		}()
 	}
@@ -148,7 +148,7 @@ func TestHelperPrepareCoalescesInjectionAndLetsWaitersCancel(t *testing.T) {
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	started := time.Now()
-	if _, err := manager.prepare(cancelCtx, "container", helperpkg.CapabilitySFTP); !errors.Is(err, context.Canceled) {
+	if _, err := manager.prepare(cancelCtx, "container", helperpkg.CapabilityExecExtension); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled prepare() error = %v", err)
 	}
 	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
@@ -184,7 +184,7 @@ func TestHelperPrepareStopsSharedWorkWithManager(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := manager.prepare(context.Background(), "container", helperpkg.CapabilitySFTP)
+		_, err := manager.prepare(context.Background(), "container", helperpkg.CapabilityExecExtension)
 		done <- err
 	}()
 	<-injectionStarted

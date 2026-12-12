@@ -198,14 +198,4 @@ func TestConnectionOperationSpecMapsSSHExtensionPaths(t *testing.T) {
 		t.Fatalf("subsystem path = %q, want %q", spec.attrs.Path, want)
 	}
 
-	spec = connectionOperationSpec(&operationContext{target: pod}, sshprotocol.Operation{
-		ChannelType: "x11",
-		Direction:   sshprotocol.DirectionOutbound,
-	})
-	if want := pod.String() + "/outbound-channels/x11"; spec.attrs.Path != want {
-		t.Fatalf("outbound path = %q, want %q", spec.attrs.Path, want)
-	}
-	if got := spec.attrs.Extra["direction"]; len(got) != 1 || got[0] != sshprotocol.DirectionOutbound {
-		t.Fatalf("direction extra = %#v", got)
-	}
 }

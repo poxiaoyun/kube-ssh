@@ -35,7 +35,6 @@ func (s *gateway) selectConnectionProtocol(ctx *connectionState, tgt *target.Tar
 				ExtensionRoots:     s.opts.Extension.ExtensionRoots,
 				EnvOverrides:       s.opts.Extension.EnvOverrides,
 				MaxOutboundStreams: s.opts.Extension.MaxOutboundStreams,
-				StartTimeout:       s.opts.Extension.StartTimeout,
 				GracePeriod:        s.opts.Extension.GracePeriod,
 			},
 		), nil
@@ -246,7 +245,6 @@ func connectionExtensionOperationSpec(sc *operationContext, operation sshprotoco
 	add("channel_type", operation.ChannelType)
 	add("request_type", operation.RequestType)
 	add("subsystem", operation.Subsystem)
-	add("direction", operation.Direction)
 	path := extensionOperationPath(sc.target.String(), operation)
 	return operationSpec{
 		name:       "ssh_extension",
@@ -263,8 +261,6 @@ func connectionExtensionOperationSpec(sc *operationContext, operation sshprotoco
 
 func extensionOperationPath(targetPath string, operation sshprotocol.Operation) string {
 	switch {
-	case operation.Direction == sshprotocol.DirectionOutbound:
-		return targetPath + "/outbound-channels/" + operation.ChannelType
 	case operation.ChannelType != "" && operation.RequestType != "":
 		path := targetPath + "/channels/" + operation.ChannelType + "/requests/" + operation.RequestType
 		if operation.Subsystem != "" {

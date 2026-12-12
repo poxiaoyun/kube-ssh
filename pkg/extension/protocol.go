@@ -1,20 +1,18 @@
-// Package extension implements the container-side SSH extension protocol,
-// extension root resolution, and Gateway security guardrails.
+// Package extension implements gateway-side extension helpers: built-in names,
+// binary channel payloads, extension root resolution, and security guardrails.
+// The extension wire protocol and client/server live in
+// xiaoshiai.cn/kube-ssh/extension-protocol.
 package extension
 
 import (
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"sync"
-	"sync/atomic"
-	"time"
-
-	"github.com/hashicorp/yamux"
 )
+
+// errMalformedPayload reports a built-in channel payload that violates its
+// encoding.
+var errMalformedPayload = errors.New("malformed built-in extension payload")
 
 // Extension entry kinds corresponding to subdirectories under each extension root.
 const (
@@ -23,194 +21,116 @@ const (
 	KindChannels   = "channels"
 )
 
-// ProtocolVersion identifies the wire contract spoken on the yamux control
-// stream. Both sides exchange it in the ext.hello handshake.
-const ProtocolVersion = "v1"
-
-// Request scopes carried on ext.request control messages.
+// Built-in extension entries are implemented by the helper itself. The
+// gateway invokes them only for the matching built-in SSH capability.
 const (
-	ScopeSession = "session"
-	ScopeGlobal  = "global"
+	BuiltinKind = "builtins"
+	BuiltinCore = "core"
+
+	BuiltinSFTP  = "sftp"
+	BuiltinSCP   = "scp"
+	BuiltinDial  = "dial"
+	BuiltinAgent = "auth-agent-req@openssh.com"
+
+	BuiltinTCPIPForward       = "tcpip-forward"
+	BuiltinCancelTCPIPForward = "cancel-tcpip-forward"
+
+	BuiltinAgentChannel          = "auth-agent@openssh.com"
+	BuiltinForwardedTCPIPChannel = "forwarded-tcpip"
 )
 
-// Control message types sent on yamux Stream #0.
-const (
-	TypeHello         = "ext.hello"
-	TypeRequest       = "ext.request"
-	TypeRequestReply  = "ext.request_reply"
-	TypeSessionClosed = "ext.session_closed"
-	TypeStreamExit    = "ext.stream_exit"
-)
-
-// Data stream header kinds sent as the first frame of yamux Stream #1..N.
-const (
-	StreamKindSubsystem   = "subsystem"
-	StreamKindChannel     = "channel"
-	StreamKindOpenChannel = "open_channel"
-)
-
-// MaxFrameBytes bounds the JSON body size of any control or stream handshake frame.
-const MaxFrameBytes = 1 << 20
-
-// ErrClientClosed indicates that the extension yamux session has closed.
-var ErrClientClosed = errors.New("extension session closed")
-
-// ControlMessage is the JSON wire envelope carried on the control stream.
-type ControlMessage struct {
-	ID              uint64            `json:"id,omitempty"`
-	Type            string            `json:"type"`
-	ProtocolVersion string            `json:"protocolVersion,omitempty"`
-	Scope           string            `json:"scope,omitempty"`
-	SessionID       string            `json:"sessionId,omitempty"`
-	RequestType     string            `json:"requestType,omitempty"`
-	WantReply       bool              `json:"wantReply,omitempty"`
-	Payload         []byte            `json:"payload,omitempty"`
-	Accepted        bool              `json:"accepted,omitempty"`
-	ReplyPayload    []byte            `json:"replyPayload,omitempty"`
-	EnvOverrides    map[string]string `json:"envOverrides,omitempty"`
-	ExitCode        *int              `json:"exitCode,omitempty"`
+// DialRequest is the binary data carried by one built-in dial channel.
+type DialRequest struct {
+	Host string
+	Port uint32
 }
 
-// StreamOpenHeader is the first JSON frame written by the Gateway when opening
-// a subsystem or inbound custom channel data stream to an extension.
-type StreamOpenHeader struct {
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	SessionID string `json:"sessionId,omitempty"`
-	ExtraData []byte `json:"extraData,omitempty"`
+// EncodeDialRequest encodes one built-in dial request.
+func EncodeDialRequest(request DialRequest) []byte {
+	data := binary.AppendUvarint(nil, uint64(len(request.Host)))
+	data = append(data, request.Host...)
+	return binary.BigEndian.AppendUint32(data, request.Port)
 }
 
-// OpenChannelHeader is the first JSON frame written by an extension when
-// requesting an outbound SSH channel toward the client.
-type OpenChannelHeader struct {
-	Kind        string `json:"kind"`
-	ChannelType string `json:"channelType"`
-	ExtraData   []byte `json:"extraData,omitempty"`
-}
-
-// StreamAck is the single JSON acknowledgement frame exchanged before a data
-// stream switches to unframed raw byte passthrough.
-type StreamAck struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-}
-
-// WriteFrame writes one 4-byte big-endian length-prefixed JSON frame.
-func WriteFrame(w io.Writer, value any) error {
-	data, err := json.Marshal(value)
+// DecodeDialRequest decodes one built-in dial request.
+func DecodeDialRequest(data []byte) (DialRequest, error) {
+	reader := payloadReader{data: data}
+	host, err := reader.String()
 	if err != nil {
-		return fmt.Errorf("marshal extension frame: %w", err)
+		return DialRequest{}, err
 	}
-	if len(data) == 0 || len(data) > MaxFrameBytes {
-		return fmt.Errorf("extension frame size %d out of bounds (1..%d)", len(data), MaxFrameBytes)
+	port, err := reader.Uint32()
+	if err != nil {
+		return DialRequest{}, err
 	}
-	var prefix [4]byte
-	binary.BigEndian.PutUint32(prefix[:], uint32(len(data)))
-	if _, err := w.Write(prefix[:]); err != nil {
-		return err
+	return DialRequest{Host: host, Port: port}, nil
+}
+
+// EncodeCommand encodes an SSH exec argv for an SCP channel.
+func EncodeCommand(argv []string) []byte {
+	data := binary.BigEndian.AppendUint16(nil, uint16(len(argv)))
+	for _, arg := range argv {
+		data = binary.AppendUvarint(data, uint64(len(arg)))
+		data = append(data, arg...)
 	}
-	_, err = w.Write(data)
-	return err
+	return data
 }
 
-// ReadFrame reads one 4-byte big-endian length-prefixed JSON frame into out.
-func ReadFrame(r io.Reader, out any) error {
-	var prefix [4]byte
-	if _, err := io.ReadFull(r, prefix[:]); err != nil {
-		return err
+// DecodeCommand decodes an SSH exec argv for an SCP channel.
+func DecodeCommand(data []byte) ([]string, error) {
+	reader := payloadReader{data: data}
+	count, err := reader.Uint16()
+	if err != nil {
+		return nil, err
 	}
-	size := binary.BigEndian.Uint32(prefix[:])
-	if size == 0 || size > MaxFrameBytes {
-		return fmt.Errorf("extension frame size %d out of bounds (1..%d)", size, MaxFrameBytes)
+	argv := make([]string, 0, count)
+	for range count {
+		arg, err := reader.String()
+		if err != nil {
+			return nil, err
+		}
+		argv = append(argv, arg)
 	}
-	buf := make([]byte, size)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return err
+	return argv, nil
+}
+
+type payloadReader struct {
+	data []byte
+	off  int
+}
+
+func (r *payloadReader) Remaining() int {
+	return len(r.data) - r.off
+}
+
+func (r *payloadReader) Uint16() (uint16, error) {
+	if r.Remaining() < 2 {
+		return 0, fmt.Errorf("%w: uint16 requires 2 bytes", errMalformedPayload)
 	}
-	if err := json.Unmarshal(buf, out); err != nil {
-		return fmt.Errorf("decode extension frame: %w", err)
+	value := binary.BigEndian.Uint16(r.data[r.off:])
+	r.off += 2
+	return value, nil
+}
+
+func (r *payloadReader) Uint32() (uint32, error) {
+	if r.Remaining() < 4 {
+		return 0, fmt.Errorf("%w: uint32 requires 4 bytes", errMalformedPayload)
 	}
-	return nil
+	value := binary.BigEndian.Uint32(r.data[r.off:])
+	r.off += 4
+	return value, nil
 }
 
-// Stream adapts a yamux.Stream to half-close semantics where CloseWrite sends
-// FIN while keeping Read active, and Close aborts both read and write sides.
-type Stream struct {
-	stream *yamux.Stream
-	closed atomic.Bool
-}
-
-// WrapStream wraps a yamux.Stream with half-close support.
-func WrapStream(stream *yamux.Stream) *Stream {
-	return &Stream{stream: stream}
-}
-
-// Read reads from the underlying yamux stream.
-func (s *Stream) Read(p []byte) (int, error) {
-	n, err := s.stream.Read(p)
-	if err != nil && s.closed.Load() && errors.Is(err, yamux.ErrTimeout) {
-		return n, io.EOF
+func (r *payloadReader) String() (string, error) {
+	length, n := binary.Uvarint(r.data[r.off:])
+	if n <= 0 {
+		return "", fmt.Errorf("%w: invalid string length", errMalformedPayload)
 	}
-	return n, err
+	r.off += n
+	if length > uint64(r.Remaining()) {
+		return "", fmt.Errorf("%w: string length %d exceeds remaining %d", errMalformedPayload, length, r.Remaining())
+	}
+	value := string(r.data[r.off : r.off+int(length)])
+	r.off += int(length)
+	return value, nil
 }
-
-// Write writes to the underlying yamux stream.
-func (s *Stream) Write(p []byte) (int, error) {
-	return s.stream.Write(p)
-}
-
-// CloseWrite sends FIN on the yamux stream while allowing remaining reads to drain.
-func (s *Stream) CloseWrite() error {
-	return s.stream.Close()
-}
-
-// Close aborts any pending read and closes the yamux stream.
-func (s *Stream) Close() error {
-	s.closed.Store(true)
-	_ = s.stream.SetReadDeadline(time.Now())
-	return s.stream.Close()
-}
-
-func yamuxConfig() *yamux.Config {
-	cfg := yamux.DefaultConfig()
-	cfg.LogOutput = io.Discard
-	cfg.EnableKeepAlive = false
-	return cfg
-}
-
-type stdioConn struct {
-	reader    io.ReadCloser
-	writer    io.WriteCloser
-	closeOnce sync.Once
-	closeErr  error
-}
-
-func newStdioConn(reader io.ReadCloser, writer io.WriteCloser) *stdioConn {
-	return &stdioConn{reader: reader, writer: writer}
-}
-
-func (c *stdioConn) Read(p []byte) (int, error) {
-	return c.reader.Read(p)
-}
-
-func (c *stdioConn) Write(p []byte) (int, error) {
-	return c.writer.Write(p)
-}
-
-func (c *stdioConn) Close() error {
-	c.closeOnce.Do(func() {
-		c.closeErr = errors.Join(c.reader.Close(), c.writer.Close())
-	})
-	return c.closeErr
-}
-
-func (*stdioConn) LocalAddr() net.Addr              { return stdioAddr("stdio-local") }
-func (*stdioConn) RemoteAddr() net.Addr             { return stdioAddr("stdio-remote") }
-func (*stdioConn) SetDeadline(time.Time) error      { return nil }
-func (*stdioConn) SetReadDeadline(time.Time) error  { return nil }
-func (*stdioConn) SetWriteDeadline(time.Time) error { return nil }
-
-type stdioAddr string
-
-func (a stdioAddr) Network() string { return "stdio" }
-func (a stdioAddr) String() string  { return string(a) }

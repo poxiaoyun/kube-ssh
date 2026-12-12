@@ -7,21 +7,12 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/version"
 )
 
-const ProtocolVersion = "v1alpha1"
+const ProtocolVersion = "v2alpha1"
 
 const (
 	CommandVersion       = "version"
-	CommandServe         = "serve"
-	CommandDial          = "dial"
-	CommandSFTP          = "sftp"
-	CommandSCP           = "scp"
 	CommandExecExtension = "exec-extension"
 
-	CapabilityDial          = "dial"
-	CapabilityRemoteForward = "remote-forward"
-	CapabilityAgentForward  = "agent-forward"
-	CapabilitySFTP          = "sftp"
-	CapabilitySCP           = "scp"
 	CapabilityExecExtension = "exec-extension"
 )
 
@@ -53,5 +44,5 @@ func CurrentManifest() Manifest {
 
 // Capabilities returns an independent list of the helper's supported operations.
 func Capabilities() []string {
-	return []string{CapabilityDial, CapabilityRemoteForward, CapabilityAgentForward, CapabilitySFTP, CapabilitySCP, CapabilityExecExtension}
+	return []string{CapabilityExecExtension}
 }

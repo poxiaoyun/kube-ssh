@@ -2,6 +2,8 @@ package podssh
 
 import (
 	cryptossh "golang.org/x/crypto/ssh"
+	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
+	"xiaoshiai.cn/kube-ssh/pkg/extension"
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
@@ -15,7 +17,7 @@ type directTCPIPData struct {
 	OriginPort uint32
 }
 
-func (s *Protocol) handleDirectTCPIP(newChan cryptossh.NewChannel) {
+func (s *Protocol) handleDirectTCPIP(conn cryptossh.Conn, newChan cryptossh.NewChannel) {
 	data := directTCPIPData{}
 	if err := cryptossh.Unmarshal(newChan.ExtraData(), &data); err != nil {
 		_ = newChan.Reject(cryptossh.ConnectionFailed, "error parsing direct-tcpip data: "+err.Error())
@@ -38,20 +40,16 @@ func (s *Protocol) handleDirectTCPIP(newChan cryptossh.NewChannel) {
 		return
 	}
 
-	remote, err := s.backend.PortForward(s.ctx, backend.PortForwardRequest{
-		Target: s.target,
-		Host:   data.DestAddr,
-		Port:   data.DestPort,
-	})
+	remote, cleanup, err := s.openDirectTCPIPRemote(conn, data)
 	if err != nil {
 		finish(sshprotocol.OperationResult{Err: err})
 		_ = newChan.Reject(cryptossh.ConnectionFailed, err.Error())
 		return
 	}
+	defer cleanup()
 
 	ch, reqs, err := newChan.Accept()
 	if err != nil {
-		_ = remote.Close()
 		finish(sshprotocol.OperationResult{Err: err})
 		return
 	}
@@ -67,4 +65,30 @@ func (s *Protocol) handleDirectTCPIP(newChan cryptossh.NewChannel) {
 		metrics.StreamDirectionBackendToClient,
 	)
 	finish(sshprotocol.OperationResult{Err: proxyErr})
+}
+
+func (s *Protocol) openDirectTCPIPRemote(conn cryptossh.Conn, data directTCPIPData) (ioproxy.HalfCloser, func(), error) {
+	if backend.IsPodLoopbackHost(data.DestAddr) {
+		remote, err := s.backend.PortForward(s.ctx, backend.PortForwardRequest{
+			Target: s.target,
+			Host:   data.DestAddr,
+			Port:   data.DestPort,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return remote, func() { _ = remote.Close() }, nil
+	}
+	client, err := s.extensions.builtinClient(s.ctx, conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	remote, err := client.OpenChannel(s.ctx, protocol.ChannelOpenRequest{
+		ChannelType: extension.BuiltinDial,
+		Data:        extension.EncodeDialRequest(extension.DialRequest{Host: data.DestAddr, Port: data.DestPort}),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return remote, func() { _ = remote.Close() }, nil
 }

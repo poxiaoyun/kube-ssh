@@ -12,7 +12,9 @@ const maxEnvOverrideValueBytes = 4096
 
 // ValidateEnvOverrides enforces mandatory denylist, optional allowlist, and
 // key/value syntax rules for environment overrides returned by an extension.
-func ValidateEnvOverrides(overrides map[string]string, allowlist []string) error {
+// allowSSHAuthSock permits SSH_AUTH_SOCK for the authorized agent-forwarding
+// operation only.
+func ValidateEnvOverrides(overrides map[string]string, allowlist []string, allowSSHAuthSock bool) error {
 	for key, value := range overrides {
 		if err := validateEnvKey(key); err != nil {
 			return err
@@ -20,7 +22,7 @@ func ValidateEnvOverrides(overrides map[string]string, allowlist []string) error
 		if err := validateEnvValue(key, value); err != nil {
 			return err
 		}
-		if isDeniedEnvKey(key) {
+		if isDeniedEnvKey(key) && !(allowSSHAuthSock && strings.EqualFold(key, sshprotocol.EnvironmentSSHAuthSock)) {
 			return fmt.Errorf("extension environment override %q is forbidden", key)
 		}
 		if len(allowlist) > 0 && !envAllowlistMatches(allowlist, key) {

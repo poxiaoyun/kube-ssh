@@ -28,25 +28,25 @@ import (
 func TestValidateHelperManifest(t *testing.T) {
 	expected := validHelperManifest()
 	valid := expected
-	if err := validateHelperManifest(valid, expected, helperpkg.CapabilitySFTP); err != nil {
+	if err := validateHelperManifest(valid, expected, helperpkg.CapabilityExecExtension); err != nil {
 		t.Fatalf("validateHelperManifest() error = %v", err)
 	}
 
 	wrongVersion := valid
 	wrongVersion.Version = "old"
-	if err := validateHelperManifest(wrongVersion, expected, helperpkg.CapabilitySFTP); err == nil {
+	if err := validateHelperManifest(wrongVersion, expected, helperpkg.CapabilityExecExtension); err == nil {
 		t.Fatal("validateHelperManifest() succeeded for wrong version")
 	}
 
 	wrongCommit := valid
 	wrongCommit.Commit = "other"
-	if err := validateHelperManifest(wrongCommit, expected, helperpkg.CapabilitySFTP); err == nil {
+	if err := validateHelperManifest(wrongCommit, expected, helperpkg.CapabilityExecExtension); err == nil {
 		t.Fatal("validateHelperManifest() succeeded for wrong commit")
 	}
 
 	wrongProtocol := valid
 	wrongProtocol.ProtocolVersion = "old"
-	if err := validateHelperManifest(wrongProtocol, expected, helperpkg.CapabilitySFTP); err == nil {
+	if err := validateHelperManifest(wrongProtocol, expected, helperpkg.CapabilityExecExtension); err == nil {
 		t.Fatal("validateHelperManifest() succeeded for wrong protocol")
 	}
 
@@ -54,13 +54,13 @@ func TestValidateHelperManifest(t *testing.T) {
 	differentMetadata.BuildDate = "another build"
 	differentMetadata.OS = "another-os"
 	differentMetadata.Arch = "another-arch"
-	if err := validateHelperManifest(differentMetadata, expected, helperpkg.CapabilitySFTP); err != nil {
+	if err := validateHelperManifest(differentMetadata, expected, helperpkg.CapabilityExecExtension); err != nil {
 		t.Fatalf("validateHelperManifest() rejected diagnostic metadata: %v", err)
 	}
 
 	missingRequired := valid
-	missingRequired.Capabilities = []string{helperpkg.CapabilitySFTP}
-	if err := validateHelperManifest(missingRequired, expected, helperpkg.CapabilitySCP); err == nil {
+	missingRequired.Capabilities = nil
+	if err := validateHelperManifest(missingRequired, expected, helperpkg.CapabilityExecExtension); err == nil {
 		t.Fatal("validateHelperManifest() succeeded without required capability")
 	}
 }
@@ -69,8 +69,8 @@ func TestExecHelperRequiresHelperPath(t *testing.T) {
 	transport := New(nil, nil, Options{})
 	_, err := transport.ExecHelper(context.Background(), backend.HelperExecRequest{
 		StreamRequest: backend.StreamRequest{Target: podtarget.New("default", "app", "app")},
-		Capability:    helperpkg.CapabilitySFTP,
-		Command:       []string{helperpkg.CommandSFTP},
+		Capability:    helperpkg.CapabilityExecExtension,
+		Command:       []string{helperpkg.CommandExecExtension},
 	})
 	if !apierrors.IsServiceUnavailable(err) {
 		t.Fatalf("ExecHelper() error = %v, want ServiceUnavailable", err)
@@ -86,8 +86,8 @@ func TestExecHelperPreservesCopyCause(t *testing.T) {
 			}
 			_, err := transport.ExecHelper(context.Background(), backend.HelperExecRequest{
 				StreamRequest: backend.StreamRequest{Target: podtarget.New("default", "app", "app")},
-				Capability:    helperpkg.CapabilitySFTP,
-				Command:       []string{helperpkg.CommandSFTP},
+				Capability:    helperpkg.CapabilityExecExtension,
+				Command:       []string{helperpkg.CommandExecExtension},
 			})
 			if !errors.Is(err, cause) {
 				t.Fatalf("ExecHelper() error = %v, want cause %v", err, cause)
@@ -99,15 +99,11 @@ func TestExecHelperPreservesCopyCause(t *testing.T) {
 	}
 }
 
-func TestDefaultHelperCapabilitiesAdvertiseProtocolCommands(t *testing.T) {
+func TestDefaultHelperCapabilitiesAdvertiseExecExtension(t *testing.T) {
 	manifest := validHelperManifest()
 
 	for _, capability := range []string{
-		helperpkg.CapabilityDial,
-		helperpkg.CapabilityRemoteForward,
-		helperpkg.CapabilityAgentForward,
-		helperpkg.CapabilitySFTP,
-		helperpkg.CapabilitySCP,
+		helperpkg.CapabilityExecExtension,
 	} {
 		if err := validateHelperManifest(manifest, manifest, capability); err != nil {
 			t.Fatalf("validateHelperManifest(%q) error = %v", capability, err)
@@ -123,7 +119,7 @@ func TestAcquireHelperRecordsActiveUntilFirstRelease(t *testing.T) {
 		metrics:        recorder,
 	}
 
-	acquired, err := b.acquireHelper(context.Background(), podtarget.New("default", "nginx", "app"), helperpkg.CapabilitySFTP)
+	acquired, err := b.acquireHelper(context.Background(), podtarget.New("default", "nginx", "app"), helperpkg.CapabilityExecExtension)
 	if err != nil {
 		t.Fatalf("acquireHelper() error = %v", err)
 	}
@@ -155,14 +151,14 @@ func TestAcquireHelperCopiesProbesVersionAndCaches(t *testing.T) {
 	b := script.backend()
 	b.helperAcquirer = newCopyHelperAcquirer(b, copyHelperAcquirerOptions{LocalPath: helperPath, RemoteDir: "/work"})
 
-	handle, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP)
+	handle, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension)
 	if err != nil {
 		t.Fatalf("acquireHelper() error = %v", err)
 	}
 	if script.helperData != "helper-binary" {
 		t.Fatalf("helper data = %q, want helper-binary", script.helperData)
 	}
-	if got := handle.Command(helperpkg.CapabilitySFTP); !equalStrings(got, []string{script.remotePath, helperpkg.CapabilitySFTP}) {
+	if got := handle.Command(helperpkg.CapabilityExecExtension); !equalStrings(got, []string{script.remotePath, helperpkg.CapabilityExecExtension}) {
 		t.Fatalf("helper command = %#v", got)
 	}
 
@@ -173,11 +169,11 @@ func TestAcquireHelperCopiesProbesVersionAndCaches(t *testing.T) {
 		t.Fatalf("Remove(helper) error = %v", err)
 	}
 
-	second, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySCP)
+	second, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension)
 	if err != nil {
 		t.Fatalf("second acquireHelper() error = %v", err)
 	}
-	if got := second.Command(helperpkg.CapabilitySCP); !equalStrings(got, []string{script.remotePath, helperpkg.CapabilitySCP}) {
+	if got := second.Command(helperpkg.CapabilityExecExtension); !equalStrings(got, []string{script.remotePath, helperpkg.CapabilityExecExtension}) {
 		t.Fatalf("second helper command = %#v", got)
 	}
 
@@ -266,11 +262,11 @@ func TestAcquireHelperFallsBackToTarCopy(t *testing.T) {
 	b := script.backend()
 	b.helperAcquirer = newCopyHelperAcquirer(b, copyHelperAcquirerOptions{LocalPath: helperPath, RemoteDir: "/work"})
 
-	handle, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP)
+	handle, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension)
 	if err != nil {
 		t.Fatalf("acquireHelper() error = %v", err)
 	}
-	if got := handle.Command(helperpkg.CapabilitySFTP); !equalStrings(got, []string{script.remotePath, helperpkg.CapabilitySFTP}) {
+	if got := handle.Command(helperpkg.CapabilityExecExtension); !equalStrings(got, []string{script.remotePath, helperpkg.CapabilityExecExtension}) {
 		t.Fatalf("helper command = %#v", got)
 	}
 	assertSingleHelperTar(t, script.tarData, path.Base(script.remotePath), "helper-binary")
@@ -290,7 +286,7 @@ func TestAcquireHelperReportsAllCopyMethodFailures(t *testing.T) {
 	}
 	b.helperAcquirer = newCopyHelperAcquirer(b, copyHelperAcquirerOptions{LocalPath: helperPath, RemoteDir: "/work"})
 
-	_, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP)
+	_, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension)
 	if err == nil {
 		t.Fatal("acquireHelper() succeeded")
 	}
@@ -320,10 +316,10 @@ func TestAcquireHelperVersionMismatchDoesNotCache(t *testing.T) {
 	b := script.backend()
 	b.helperAcquirer = newCopyHelperAcquirer(b, copyHelperAcquirerOptions{LocalPath: helperPath, RemoteDir: "/work"})
 
-	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP); err == nil {
+	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension); err == nil {
 		t.Fatal("acquireHelper() succeeded with version mismatch")
 	}
-	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP); err != nil {
+	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension); err != nil {
 		t.Fatalf("retry acquireHelper() error = %v", err)
 	}
 	if len(script.commands) != 4 {
@@ -346,10 +342,10 @@ func TestAcquireHelperProtocolFailureDoesNotCache(t *testing.T) {
 	b := script.backend()
 	b.helperAcquirer = newCopyHelperAcquirer(b, copyHelperAcquirerOptions{LocalPath: helperPath, RemoteDir: "/work"})
 
-	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP); err == nil {
+	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension); err == nil {
 		t.Fatal("acquireHelper() succeeded with invalid protocol")
 	}
-	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP); err != nil {
+	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension); err != nil {
 		t.Fatalf("retry acquireHelper() error = %v", err)
 	}
 	if len(script.commands) != 4 {
@@ -398,13 +394,13 @@ func TestAcquireHelperConcurrentSameTargetCopiesOnce(t *testing.T) {
 	paths := make(chan string, workers)
 	for range workers {
 		wg.Go(func() {
-			handle, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP)
+			handle, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension)
 			if err != nil {
 				errs <- err
 				return
 			}
-			got := handle.Command(helperpkg.CapabilitySFTP)
-			if len(got) != 2 || got[1] != helperpkg.CapabilitySFTP {
+			got := handle.Command(helperpkg.CapabilityExecExtension)
+			if len(got) != 2 || got[1] != helperpkg.CapabilityExecExtension {
 				errs <- fmt.Errorf("helper command = %#v", got)
 				return
 			}
@@ -469,11 +465,11 @@ func TestCopyHelperAcquirerInvalidateTarget(t *testing.T) {
 	provider := newCopyHelperAcquirer(b, copyHelperAcquirerOptions{LocalPath: helperPath, RemoteDir: "/work"})
 	b.helperAcquirer = provider
 
-	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP); err != nil {
+	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension); err != nil {
 		t.Fatalf("acquireHelper() error = %v", err)
 	}
 	provider.Invalidate(tgt)
-	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP); err != nil {
+	if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension); err != nil {
 		t.Fatalf("acquireHelper() after invalidate error = %v", err)
 	}
 	if len(commands) != 4 {
@@ -507,7 +503,7 @@ func TestAcquireHelperDifferentTargetsCopySeparately(t *testing.T) {
 	b.helperAcquirer = newCopyHelperAcquirer(b, copyHelperAcquirerOptions{LocalPath: helperPath, RemoteDir: "/work"})
 
 	for _, tgt := range targets {
-		if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilitySFTP); err != nil {
+		if _, err := b.acquireHelper(context.Background(), tgt, helperpkg.CapabilityExecExtension); err != nil {
 			t.Fatalf("acquireHelper(%s) error = %v", tgt.String(), err)
 		}
 	}

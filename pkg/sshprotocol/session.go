@@ -31,6 +31,4 @@ type ServerSession interface {
 	Command() []string
 	RequestType() string
 	Pty() (PTY, <-chan Window, bool)
-	// AgentForwardSocket is empty when agent forwarding was not accepted.
-	AgentForwardSocket() string
 }

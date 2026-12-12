@@ -12,5 +12,7 @@ agent forwarding, container extensions, PTY, environment, signal, and
 window-change behavior. Non-built-in session requests, subsystems, and channels
 route to an executable under the configured extension roots; extension
 environment overrides are injected into later shell or exec commands in the
-same session. It rejects unsupported protocol messages and never connects to an
-upstream SSH endpoint.
+same session. Built-in SFTP, SCP, local dialing, agent forwarding, and remote
+forwarding use the same extension stream protocol through the helper's
+in-process built-in core. The adapter rejects unsupported protocol messages and
+never connects to an upstream SSH endpoint.

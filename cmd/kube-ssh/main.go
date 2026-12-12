@@ -108,7 +108,6 @@ func newRootCmd() *cobra.Command {
 	f.StringArrayVar(&opts.Extension.ExtensionRoots, "extension-root", opts.Extension.ExtensionRoots, "container extension root directory; repeatable, searched in order")
 	f.StringArrayVar(&opts.Extension.EnvOverrides, "extension-env-override", opts.Extension.EnvOverrides, "environment variable an extension may inject into a session; repeatable")
 	f.IntVar(&opts.Extension.MaxOutboundStreams, "extension-max-outbound-streams", opts.Extension.MaxOutboundStreams, "maximum concurrent extension-initiated channels per SSH connection")
-	f.DurationVar(&opts.Extension.StartTimeout, "extension-start-timeout", opts.Extension.StartTimeout, "timeout for starting an extension and completing its handshake")
 	f.DurationVar(&opts.Extension.GracePeriod, "extension-grace-period", opts.Extension.GracePeriod, "time between SIGTERM and SIGKILL for an extension process group")
 	f.BoolVar(&opts.AccessPolicy.Enabled, "access-policy-enabled", opts.AccessPolicy.Enabled, "enable Access CRD authentication, target resolution, and authorization")
 	f.StringVar(&opts.AccessPolicy.Namespace, "access-policy-namespace", opts.AccessPolicy.Namespace, "namespace to watch for Access CRDs; empty watches all namespaces")

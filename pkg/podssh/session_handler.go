@@ -13,6 +13,7 @@ import (
 
 	"github.com/anmitsu/go-shlex"
 	cryptossh "golang.org/x/crypto/ssh"
+	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
 	"xiaoshiai.cn/kube-ssh/pkg/extension"
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
@@ -45,13 +46,13 @@ type serverSession struct {
 	exitOnce sync.Once
 	exitErr  error
 
-	started      bool
-	pty          *sshprotocol.PTY
-	winch        chan sshprotocol.Window
-	env          []string
-	rawCmd       string
-	requestType  string
-	agentForward *sessionAgentForward
+	started        bool
+	pty            *sshprotocol.PTY
+	winch          chan sshprotocol.Window
+	env            []string
+	rawCmd         string
+	requestType    string
+	agentForwarded bool
 
 	extensionEnv  map[string]string
 	extensionKeys []extensionKey
@@ -90,13 +91,6 @@ func (s *serverSession) Pty() (sshprotocol.PTY, <-chan sshprotocol.Window, bool)
 	}
 	return *s.pty, s.winch, true
 }
-func (s *serverSession) AgentForwardSocket() string {
-	if s.agentForward == nil {
-		return ""
-	}
-	return s.agentForward.forward.SocketPath()
-}
-
 func (s *serverSession) handleRequests(requests <-chan *cryptossh.Request) {
 	stop := context.AfterFunc(s.ctx, func() { _ = s.Channel.Close() })
 	defer func() {
@@ -106,9 +100,6 @@ func (s *serverSession) handleRequests(requests <-chan *cryptossh.Request) {
 		stop()
 		if s.winch != nil {
 			close(s.winch)
-		}
-		if s.agentForward != nil {
-			s.agentForward.Close()
 		}
 		s.tasks.Wait()
 	}()
@@ -223,15 +214,63 @@ func (s *serverSession) handleWindowChangeRequest(request *cryptossh.Request) {
 }
 
 func (s *serverSession) handleAgentForwardRequest(request *cryptossh.Request) {
-	if s.started || s.agentForward != nil || len(request.Payload) != 0 {
+	if s.started || s.agentForwarded || len(request.Payload) != 0 {
 		_ = request.Reply(false, nil)
 		return
 	}
-	forward, ok := s.protocol.acceptAgentForward(s.ctx, s.conn)
-	if ok {
-		s.agentForward = forward
+	operation := sshprotocol.Operation{
+		ChannelType: sshprotocol.ChannelSession,
+		RequestType: sshprotocol.RequestAgentForward,
 	}
-	_ = request.Reply(ok, nil)
+	finish, err := s.protocol.begin(operation)
+	if err != nil {
+		if finish != nil {
+			finish(sshprotocol.OperationResult{})
+		}
+		_ = request.Reply(false, nil)
+		return
+	}
+	client, err := s.protocol.extensions.builtinClient(s.ctx, s.conn)
+	if err != nil {
+		finish(sshprotocol.OperationResult{Err: err})
+		_ = request.Reply(false, nil)
+		return
+	}
+	channelID := client.AllocateChannelID()
+	entry := extensionKey{kind: extension.BuiltinKind, name: extension.BuiltinCore}
+	s.protocol.extensions.RegisterChannelPolicy(entry, channelID, s.id, []string{extension.BuiltinAgentChannel}, false)
+	reply, err := client.Request(s.ctx, protocol.RequestInput{
+		ChannelID:   channelID,
+		SessionID:   s.id,
+		RequestType: extension.BuiltinAgent,
+	})
+	if err != nil || !reply.Accepted {
+		s.protocol.extensions.RemoveChannelPolicy(entry, channelID)
+		if err == nil {
+			err = errors.New("agent forwarding rejected")
+		}
+		finish(sshprotocol.OperationResult{Err: err})
+		_ = request.Reply(false, nil)
+		return
+	}
+	allowlist := append([]string(nil), s.protocol.extensions.options.EnvOverrides...)
+	allowlist = append(allowlist, sshprotocol.EnvironmentSSHAuthSock)
+	if err := extension.ValidateEnvOverrides(reply.EnvOverrides, allowlist, true); err != nil {
+		s.protocol.extensions.NotifySessionClosed(s.id, []extensionKey{{kind: extension.BuiltinKind, name: extension.BuiltinCore}})
+		finish(sshprotocol.OperationResult{Err: err})
+		_ = request.Reply(false, nil)
+		return
+	}
+	if s.extensionEnv == nil {
+		s.extensionEnv = make(map[string]string, len(reply.EnvOverrides))
+	}
+	for key, value := range reply.EnvOverrides {
+		s.extensionEnv[key] = value
+	}
+	s.rememberExtensionKey(extensionKey{kind: extension.BuiltinKind, name: extension.BuiltinCore})
+	s.agentForwarded = true
+	finish(sshprotocol.OperationResult{})
+	_ = request.Reply(true, nil)
 }
 
 func (s *serverSession) handleSubsystemRequest(request *cryptossh.Request) {
@@ -269,25 +308,30 @@ func (s *serverSession) handleExtensionRequest(request *cryptossh.Request) {
 		_ = request.Reply(false, nil)
 		return
 	}
-	reply, err := client.Request(s.ctx, extension.RequestInput{
-		Scope:       extension.ScopeSession,
+	channelID := client.AllocateChannelID()
+	entry := extensionKey{kind: extension.KindRequests, name: request.Type}
+	s.protocol.extensions.RegisterChannelPolicy(entry, channelID, s.id, nil, true)
+	reply, err := client.Request(s.ctx, protocol.RequestInput{
+		ChannelID:   channelID,
 		SessionID:   s.id,
 		RequestType: request.Type,
-		WantReply:   request.WantReply,
 		Payload:     request.Payload,
 	})
 	if err != nil {
+		s.protocol.extensions.RemoveChannelPolicy(entry, channelID)
 		finish(sshprotocol.OperationResult{Err: err})
 		slog.WarnContext(s.ctx, "extension request failed", "request_type", request.Type, "err", err)
 		_ = request.Reply(false, nil)
 		return
 	}
 	if !reply.Accepted {
+		s.protocol.extensions.RemoveChannelPolicy(entry, channelID)
 		finish(sshprotocol.OperationResult{Err: errors.New("extension rejected request")})
 		_ = request.Reply(false, nil)
 		return
 	}
-	if err := extension.ValidateEnvOverrides(reply.EnvOverrides, s.protocol.extensions.options.EnvOverrides); err != nil {
+	if err := extension.ValidateEnvOverrides(reply.EnvOverrides, s.protocol.extensions.options.EnvOverrides, false); err != nil {
+		s.protocol.extensions.RemoveChannelPolicy(entry, channelID)
 		finish(sshprotocol.OperationResult{Err: err})
 		slog.WarnContext(s.ctx, "extension returned invalid environment overrides", "request_type", request.Type, "err", err)
 		_ = request.Reply(false, nil)
@@ -301,7 +345,7 @@ func (s *serverSession) handleExtensionRequest(request *cryptossh.Request) {
 			s.extensionEnv[key] = value
 		}
 	}
-	s.rememberExtensionKey(extensionKey{kind: extension.KindRequests, name: request.Type})
+	s.rememberExtensionKey(entry)
 	finish(sshprotocol.OperationResult{})
 	_ = request.Reply(true, reply.ReplyPayload)
 }
@@ -328,12 +372,15 @@ func (s *serverSession) handleExtensionSubsystem(request *cryptossh.Request, nam
 		_ = request.Reply(false, nil)
 		return
 	}
-	stream, exitCh, cleanup, err := client.OpenStream(s.ctx, extension.StreamOpenHeader{
-		Kind:      extension.StreamKindSubsystem,
-		Name:      name,
-		SessionID: s.id,
+	channelID := client.AllocateChannelID()
+	entry := extensionKey{kind: extension.KindSubsystems, name: name}
+	s.protocol.extensions.RegisterChannelPolicy(entry, channelID, s.id, nil, true)
+	remote, err := client.OpenChannel(s.ctx, protocol.ChannelOpenRequest{
+		ChannelType: name,
+		SessionID:   s.id,
 	})
 	if err != nil {
+		s.protocol.extensions.RemoveChannelPolicy(entry, channelID)
 		finish(sshprotocol.OperationResult{Err: err})
 		slog.WarnContext(s.ctx, "extension subsystem failed", "subsystem", name, "err", err)
 		_ = request.Reply(false, nil)
@@ -341,19 +388,20 @@ func (s *serverSession) handleExtensionSubsystem(request *cryptossh.Request, nam
 	}
 	s.started = true
 	if err := request.Reply(true, nil); err != nil {
-		cleanup()
-		_ = stream.Close()
+		_ = remote.Close()
+		s.protocol.extensions.RemoveChannelPolicy(entry, channelID)
 		finish(sshprotocol.OperationResult{Err: err})
 		s.cancel()
 		return
 	}
 	s.tasks.Go(func() {
-		defer cleanup()
+		defer remote.Close()
+		defer s.protocol.extensions.RemoveChannelPolicy(entry, channelID)
 		exitCode := 0
 		proxyErr := ioproxy.ProxyWithObserver(
 			s.ctx,
 			s.Channel,
-			stream,
+			remote,
 			s.protocol.metrics,
 			metrics.StreamKindSSHExtension,
 			metrics.StreamDirectionClientToBackend,
@@ -364,7 +412,7 @@ func (s *serverSession) handleExtensionSubsystem(request *cryptossh.Request, nam
 		}
 		timer := time.NewTimer(2 * time.Second)
 		select {
-		case exit, ok := <-exitCh:
+		case exit, ok := <-remote.Exit:
 			if ok {
 				exitCode = exit
 			}

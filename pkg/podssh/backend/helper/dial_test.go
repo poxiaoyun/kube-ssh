@@ -37,7 +37,9 @@ func TestRunDialPreservesResponseAfterEOF(t *testing.T) {
 				t.Fatal(err)
 			}
 			dialDone := make(chan error, 1)
-			go func() { dialDone <- helper.RunDial(ctx, host, uint(port), stdin, stdout) }()
+			go func() {
+				dialDone <- helper.RunDial(ctx, host, uint(port), &testHalfCloser{reader: stdin, writer: stdout})
+			}()
 
 			conn, err := listener.Accept()
 			if err != nil {

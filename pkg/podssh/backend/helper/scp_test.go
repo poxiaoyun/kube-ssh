@@ -3,6 +3,7 @@ package helper
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,7 @@ func TestSCPSinkReceivesFile(t *testing.T) {
 	input := strings.NewReader("C0644 5 hello.txt\nhello\x00")
 	var output bytes.Buffer
 
-	err := RunSCP(context.Background(), []string{"-t", dir}, input, &output)
+	err := RunSCP(context.Background(), []string{"-t", dir}, &testStream{reader: input, writer: &output})
 	if err != nil {
 		t.Fatalf("RunSCP() error = %v", err)
 	}
@@ -49,7 +50,7 @@ func TestSCPSourceSendsFile(t *testing.T) {
 
 	input := strings.NewReader("\x00\x00\x00")
 	var output bytes.Buffer
-	err := RunSCP(context.Background(), []string{"-f", path}, input, &output)
+	err := RunSCP(context.Background(), []string{"-f", path}, &testStream{reader: input, writer: &output})
 	if err != nil {
 		t.Fatalf("RunSCP() error = %v", err)
 	}
@@ -64,7 +65,7 @@ func TestSCPCancelledContext(t *testing.T) {
 	cancel()
 
 	var output bytes.Buffer
-	err := RunSCP(ctx, []string{"-t", t.TempDir()}, strings.NewReader("C0644 5 hello.txt\nhello\x00"), &output)
+	err := RunSCP(ctx, []string{"-t", t.TempDir()}, &testStream{reader: strings.NewReader("C0644 5 hello.txt\nhello\x00"), writer: &output})
 	if err == nil {
 		t.Fatal("RunSCP() error = nil, want context cancellation")
 	}
@@ -75,3 +76,12 @@ func TestParseSCPFileRejectsNegativeSize(t *testing.T) {
 		t.Fatal("parseSCPFile() error = nil, want negative size error")
 	}
 }
+
+type testStream struct {
+	reader io.Reader
+	writer io.Writer
+}
+
+func (s *testStream) Read(p []byte) (int, error)  { return s.reader.Read(p) }
+func (s *testStream) Write(p []byte) (int, error) { return s.writer.Write(p) }
+func (*testStream) Close() error                  { return nil }

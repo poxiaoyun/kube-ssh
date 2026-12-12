@@ -10,6 +10,8 @@ SSH protocol to an existing upstream `sshd`.
   operational design.
 - [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md): container extension protocol,
   extension layout, and `ssh_extension` contract.
+- [extension-protocol/PROTOCOL.md](extension-protocol/PROTOCOL.md): the
+  extension binary wire contract.
 - [DEVELOPMENT.md](DEVELOPMENT.md): build, generation, test, and release
   workflows.
 - [CHANGELOG.md](CHANGELOG.md): release changes and upgrade notes.

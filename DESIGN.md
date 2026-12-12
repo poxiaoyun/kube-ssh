@@ -335,19 +335,21 @@ or expand it locally.
 
 ### SFTP and SCP
 
-`kube-ssh-helper sftp`, injected through `/tmp`, provides the SFTP server inside
-the target container. The gateway passes the byte stream through and does not
-parse SFTP content. File-level authorization comes from the container user and
-filesystem permissions inherited by the helper process.
+The helper's built-in extension host provides the SFTP server inside the target
+container. The gateway authorizes the `sftp` capability, then opens a built-in
+extension stream and passes bytes through without parsing SFTP content.
+File-level authorization comes from the container user and filesystem
+permissions inherited by the helper process.
 
 SFTP does not require an OpenSSH `sftp-server` in the target container.
 OpenSSH `internal-sftp` is an `sshd` feature and is unavailable in business
 containers without `sshd`.
 
 Legacy SCP is an `exec scp -t` or `scp -f` protocol. kube-ssh does not require a
-`scp` binary in the target container; it starts `kube-ssh-helper scp` inside the
-container to provide the legacy sink or source protocol. Newer OpenSSH `scp`
-clients use SFTP by default and follow the helper SFTP subsystem path.
+`scp` binary in the target container; the built-in extension host provides the
+legacy sink or source protocol. The gateway parses the exec command, authorizes
+`scp`, and routes the session stream to the built-in SCP handler. Newer OpenSSH
+`scp` clients use SFTP by default and follow the built-in SFTP path.
 
 ### Local port forwarding
 
@@ -360,9 +362,10 @@ with the port-forward stream.
 **Case B: access other addresses through the Pod network view** (requires
 explicit enablement and a separate authorization decision)
 
-Start a lightweight helper inside the Pod through `pods/exec`, dial the
-destination from the Pod network namespace, and copy bytes both ways between
-stdin/stdout and the TCP socket. See [Container helper](#container-helper).
+Open a built-in `dial` extension stream on the helper host; the helper dials the
+destination from the Pod network namespace and copies bytes both ways between
+the extension stream and the TCP socket. See
+[Container helper](#container-helper).
 
 **Policy constraints**
 
@@ -377,8 +380,8 @@ stdin/stdout and the TCP socket. See [Container helper](#container-helper).
 ### Dynamic forwarding
 
 SOCKS negotiation happens in the SSH client. The server receives a series of
-`direct-tcpip` channels, so dynamic forwarding reuses the Case B helper path:
-each channel starts the helper and dials the target.
+`direct-tcpip` channels, so dynamic forwarding reuses the Case B built-in dial
+path: each channel opens one dial stream on the helper host.
 
 When `local_forward` is enabled:
 
@@ -395,8 +398,8 @@ inside the target container:
 
 ```text
 Pod or container process
-    -> helper listens on 127.0.0.1:<remote-port>
-    -> helper mux stream
+    -> built-in remote-forward handler listens on 127.0.0.1:<remote-port>
+    -> extension stream
     -> kube-ssh gateway
     -> SSH forwarded-tcpip channel
     -> SSH client
@@ -439,7 +442,7 @@ and helper. The gateway does not copy or persist client private keys.
 Pod SSH routes non-built-in session requests, subsystems, and channels through
 the container extension mechanism. Each entry maps to an executable under the
 configured extension roots, started by `kube-ssh-helper exec-extension` and
-connected to the gateway through the yamux four-primitive protocol.
+connected to the gateway through the yamux extension channel protocol.
 `ssh_extension` is disabled by default. Once enabled, policy can authorize
 individual entries through `Attributes.Path` and `Attributes.Extra`.
 Kubernetes SAR maps Pod extensions to `pods/exec` (`create`). The complete
@@ -514,16 +517,18 @@ provides SFTP and SCP inside the target container.
 
 ### Helper commands
 
-The helper is one static binary that exposes subcommands:
+The helper is one static binary with one hosting subcommand and one metadata
+subcommand:
 
 ```text
-kube-ssh-helper dial --host <host> --port <port>   # dial from the Pod network namespace
-kube-ssh-helper sftp                                # SFTP subsystem server
-kube-ssh-helper scp -t|-f ...                       # legacy SCP sink/source server
-kube-ssh-helper serve                               # SPDY RPC/stream service for remote and agent forwarding
-kube-ssh-helper exec-extension --kind <kind> --name <name>  # host one container extension
-kube-ssh-helper version                             # version, commit, platform, protocol, capabilities
+kube-ssh-helper exec-extension --kind <kind> --name <name>  # host one extension entry
+kube-ssh-helper version                                     # version, commit, platform, protocol, capabilities
 ```
+
+`--kind builtins --name core` starts the trusted built-in host for SFTP, SCP,
+local dialing, agent forwarding, and remote forwarding. Other entries resolve
+to executables under the configured extension roots. The gateway authorizes the
+matching SSH capability before invoking either form.
 
 After starting the helper, the gateway runs `version` to verify the version,
 commit, protocol version, and required capabilities. OS and architecture
@@ -1230,15 +1235,15 @@ layer. Packages are organized by semantic layer:
 | `target` | Resolved targets, target hints, resolver inputs, and the resolver chain |
 | `sshprotocol` | Protocol interfaces and shared operation lifecycle for one authenticated SSH connection |
 | `podssh` / `sshproxy` | The two complete connection protocol adapters; the former terminates the protocol and executes Pod operations, the latter proxies a complete upstream SSH connection |
-| `extension` | Container extension yamux four-primitive protocol, gateway and extension SDK, extension root resolution, and security guardrails |
-| `podssh/backend` | Pod SSH operation and helper semantics; the transport seam hides the concrete execution path |
+| `extension` | Gateway-side extension manager, extension root resolution, and security guardrails |
+| `extension-protocol` | Standalone binary channel protocol and client/server over yamux; session, request, and channel operations with no gateway dependencies |
+| `podssh/backend` | Pod execution seam for commands, Pod port forwarding, and helper extension process startup; the transport hides the concrete path |
 | `podssh/backend/apiserver` | Executes operations through Kubernetes API Server `pods/exec` and `pods/portforward` and owns gateway-side helper injection |
 | `podssh/backend/cri` | Gateway-to-node data plane TLS/SPDY transport and OIDC or signature authentication; `podssh/backend/cri/node` executes against CRI v1 |
-| `podssh/backend/helper` | In-container helper protocol, client and server runtime, SFTP/SCP, and forwarding capabilities |
+| `podssh/backend/helper` | In-container helper protocol, the trusted built-in extension host, external extension hosting, and helper lifecycle |
 | `podtarget` | Kubernetes Pod target representation, resolution, container selection, and Pod instance binding |
 | `accesspolicy` | Access CRD authentication, target and endpoint selection, authorization, status, and informer runtime |
 | `ioproxy` | Bidirectional stream copy, half-close, context shutdown, terminal result, and traffic observation |
-| `spdyrpc` | Bidirectional RPC and peer-initiated stream multiplexing over SPDY |
 | `wildcard` | Policy-neutral `*` wildcard matching |
 | `webhook` / `metrics` / `version` | HTTP webhook transport, observability records, and build version information |
 
@@ -1257,8 +1262,8 @@ half-close, the opposite direction can still drain. A complete close must
 unblock all blocking I/O owned by the adapter. The helper takes ownership of the
 closeable stdio it receives. When the connection closes or the context is
 cancelled, the connection owner closes the underlying transport and then waits
-for RPC and stream work to exit. SPDY FIN closes only the write side; it does
-not replace a complete close or cancellation.
+for stream work to exit. A yamux FIN closes only the write side; it does not
+replace a complete close or cancellation.
 
 Invalid target parameters, policy rejection, unavailable targets, and connection
 binding conflicts use the standard error types from
@@ -1292,6 +1297,7 @@ cmd/
   kube-ssh-node/
 apis/
   ssh/v1/
+extension-protocol/
 pkg/
   gateway/
   authn/
@@ -1309,7 +1315,6 @@ pkg/
       helper/
   sshproxy/
   ioproxy/
-  spdyrpc/
   wildcard/
   webhook/
   metrics/

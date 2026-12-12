@@ -28,18 +28,11 @@ func TestMetricsBackendRecordsResults(t *testing.T) {
 	if _, err := backend.PortForward(context.Background(), PortForwardRequest{}); err == nil {
 		t.Fatal("PortForward() error = nil, want error")
 	}
-	if _, err := backend.AgentForward(context.Background(), AgentForwardRequest{}); err != nil {
-		t.Fatalf("AgentForward() error = %v", err)
-	}
-
 	if got := recorder.backendResults[operationExec]; got != "nonzero_exit" {
 		t.Fatalf("exec result = %q, want nonzero_exit", got)
 	}
 	if got := recorder.backendResults[operationPortForward]; got != "error" {
 		t.Fatalf("port forward result = %q, want error", got)
-	}
-	if got := recorder.backendResults[operationAgentForward]; got != "success" {
-		t.Fatalf("agent forward result = %q, want success", got)
 	}
 }
 
@@ -79,7 +72,6 @@ type metricsTestBackend struct {
 	execExitCode int
 	execErr      error
 	portErr      error
-	agentErr     error
 }
 
 func (b *metricsTestBackend) Exec(context.Context, ExecRequest) (int, error) {
@@ -93,27 +85,8 @@ func (b *metricsTestBackend) PortForward(context.Context, PortForwardRequest) (i
 	return nopHalfCloser{}, nil
 }
 
-func (b *metricsTestBackend) RemoteForward(context.Context, RemoteForwardRequest) (RemoteForward, error) {
-	return nil, errors.New("unexpected RemoteForward call")
-}
-
-func (b *metricsTestBackend) AgentForward(context.Context, AgentForwardRequest) (AgentForward, error) {
-	if b.agentErr != nil {
-		return nil, b.agentErr
-	}
-	return nopAgentForward{}, nil
-}
-
 func (b *metricsTestBackend) Extension(context.Context, ExtensionRequest) (ExtensionProcess, error) {
 	return nil, errors.New("unexpected Extension call")
-}
-
-func (b *metricsTestBackend) SFTP(context.Context, StreamRequest) (int, error) {
-	return 1, errors.New("unexpected SFTP call")
-}
-
-func (b *metricsTestBackend) SCP(context.Context, SCPRequest) (int, error) {
-	return 1, errors.New("unexpected SCP call")
 }
 
 type nopHalfCloser struct{}
@@ -122,11 +95,3 @@ func (nopHalfCloser) Read([]byte) (int, error)    { return 0, io.EOF }
 func (nopHalfCloser) Write(p []byte) (int, error) { return len(p), nil }
 func (nopHalfCloser) Close() error                { return nil }
 func (nopHalfCloser) CloseWrite() error           { return nil }
-
-type nopAgentForward struct{}
-
-func (nopAgentForward) SocketPath() string { return "/tmp/agent.sock" }
-func (nopAgentForward) Accept(context.Context) (ioproxy.HalfCloser, error) {
-	return nil, errors.New("unexpected Accept call")
-}
-func (nopAgentForward) Close() error { return nil }

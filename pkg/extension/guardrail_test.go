@@ -24,27 +24,31 @@ func TestValidateEnvOverridesDenylistAndAllowlist(t *testing.T) {
 		"kubernetes_port",
 	}
 	for _, key := range denied {
-		if err := extension.ValidateEnvOverrides(map[string]string{key: "evil"}, nil); err == nil {
-			t.Fatalf("ValidateEnvOverrides(%q) succeeded, want forbidden error", key)
+		if err := extension.ValidateEnvOverrides(map[string]string{key: "evil"}, nil, false); err == nil {
+			t.Fatalf("ValidateEnvOverrides(%q, false) succeeded, want forbidden error", key)
 		}
 		// Mandatory denylist must win even if allowlist is "*".
-		if err := extension.ValidateEnvOverrides(map[string]string{key: "evil"}, []string{"*"}); err == nil {
-			t.Fatalf("ValidateEnvOverrides(%q, [*]) succeeded, want forbidden error", key)
+		if err := extension.ValidateEnvOverrides(map[string]string{key: "evil"}, []string{"*"}, false); err == nil {
+			t.Fatalf("ValidateEnvOverrides(%q, [*], false) succeeded, want forbidden error", key)
 		}
 	}
 
 	if err := extension.ValidateEnvOverrides(map[string]string{
 		"DISPLAY":    "127.0.0.1:10.0",
 		"XAUTHORITY": "/tmp/kube-ssh-x11-123/Xauthority",
-	}, nil); err != nil {
-		t.Fatalf("ValidateEnvOverrides(valid) error = %v", err)
+	}, nil, false); err != nil {
+		t.Fatalf("ValidateEnvOverrides(valid, false) error = %v", err)
 	}
 
-	if err := extension.ValidateEnvOverrides(map[string]string{"DISPLAY": "127.0.0.1:10.0"}, []string{"DISPLAY", "XAUTHORITY"}); err != nil {
-		t.Fatalf("ValidateEnvOverrides(allowlisted) error = %v", err)
+	if err := extension.ValidateEnvOverrides(map[string]string{"SSH_AUTH_SOCK": "/tmp/agent.sock"}, []string{"SSH_AUTH_SOCK"}, true); err != nil {
+		t.Fatalf("ValidateEnvOverrides(agent socket) error = %v", err)
 	}
-	if err := extension.ValidateEnvOverrides(map[string]string{"OTHER": "1"}, []string{"DISPLAY", "XAUTHORITY"}); err == nil {
-		t.Fatal("ValidateEnvOverrides(non-allowlisted) succeeded, want error")
+
+	if err := extension.ValidateEnvOverrides(map[string]string{"DISPLAY": "127.0.0.1:10.0"}, []string{"DISPLAY", "XAUTHORITY"}, false); err != nil {
+		t.Fatalf("ValidateEnvOverrides(allowlisted, false) error = %v", err)
+	}
+	if err := extension.ValidateEnvOverrides(map[string]string{"OTHER": "1"}, []string{"DISPLAY", "XAUTHORITY"}, false); err == nil {
+		t.Fatal("ValidateEnvOverrides(non-allowlisted, false) succeeded, want error")
 	}
 
 	for name, overrides := range map[string]map[string]string{
@@ -53,8 +57,8 @@ func TestValidateEnvOverridesDenylistAndAllowlist(t *testing.T) {
 		"nul value":  {"DISPLAY": "127.0.0.1\x00:10"},
 		"oversize":   {"DISPLAY": strings.Repeat("a", 5000)},
 	} {
-		if err := extension.ValidateEnvOverrides(overrides, nil); err == nil {
-			t.Fatalf("ValidateEnvOverrides(%s) succeeded, want error", name)
+		if err := extension.ValidateEnvOverrides(overrides, nil, false); err == nil {
+			t.Fatalf("ValidateEnvOverrides(%s, false) succeeded, want error", name)
 		}
 	}
 }

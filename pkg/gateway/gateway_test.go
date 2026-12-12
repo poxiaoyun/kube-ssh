@@ -23,9 +23,11 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	sshv1 "xiaoshiai.cn/kube-ssh/apis/ssh/v1"
+	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
+	"xiaoshiai.cn/kube-ssh/pkg/extension"
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
@@ -93,8 +95,8 @@ func TestSSHAgentForwardingRequestInjectsSocket(t *testing.T) {
 	}
 	opts := NewDefaultOptions()
 	opts.ListenAddress = addr
-	agentForward := newBlockingAgentForward("/tmp/kube-ssh-agent/agent.sock")
-	captureBackend := &agentForwardExecBackend{agentForward: agentForward}
+	agent := newAgentExtensionHost("/tmp/kube-ssh-agent/agent.sock")
+	captureBackend := &agentForwardExecBackend{agent: agent}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -125,7 +127,7 @@ func TestSSHAgentForwardingRequestInjectsSocket(t *testing.T) {
 	}
 	// SSH command completion does not wait for server-side session cleanup.
 	select {
-	case <-agentForward.closed:
+	case <-agent.closed:
 	case <-time.After(time.Second):
 		t.Fatal("agent forwarding was not closed after the session ended")
 	}
@@ -134,11 +136,8 @@ func TestSSHAgentForwardingRequestInjectsSocket(t *testing.T) {
 	if got := captureBackend.Command(); !reflect.DeepEqual(got, wantCommand) {
 		t.Fatalf("Exec command = %#v, want %#v", got, wantCommand)
 	}
-	if got := captureBackend.agentForwardCalls; got != 1 {
-		t.Fatalf("AgentForward calls = %d, want 1", got)
-	}
-	if got := agentForward.CloseCount(); got != 1 {
-		t.Fatalf("agent forward close count = %d, want 1", got)
+	if got := agent.requestCount(); got != 1 {
+		t.Fatalf("agent requests = %d, want 1", got)
 	}
 }
 
@@ -195,11 +194,10 @@ func stopTestServer(t testing.TB, cancel context.CancelFunc, errCh <-chan error)
 }
 
 type agentForwardExecBackend struct {
-	agentForward backend.AgentForward
+	agent *agentExtensionHost
 
-	mu                sync.Mutex
-	command           []string
-	agentForwardCalls int
+	mu      sync.Mutex
+	command []string
 }
 
 func (b *agentForwardExecBackend) Exec(_ context.Context, req backend.ExecRequest) (int, error) {
@@ -219,70 +217,66 @@ func (b *agentForwardExecBackend) PortForward(context.Context, backend.PortForwa
 	return nil, errors.New("unexpected PortForward call")
 }
 
-func (b *agentForwardExecBackend) RemoteForward(context.Context, backend.RemoteForwardRequest) (backend.RemoteForward, error) {
-	return nil, errors.New("unexpected RemoteForward call")
+func (b *agentForwardExecBackend) Extension(ctx context.Context, _ backend.ExtensionRequest) (backend.ExtensionProcess, error) {
+	gatewayConn, extensionConn := net.Pipe()
+	go func() {
+		_ = protocol.Serve(ctx, extensionConn, b.agent)
+	}()
+	return &agentExtensionProcess{conn: gatewayConn}, nil
 }
 
-func (b *agentForwardExecBackend) AgentForward(context.Context, backend.AgentForwardRequest) (backend.AgentForward, error) {
-	b.mu.Lock()
-	b.agentForwardCalls++
-	b.mu.Unlock()
-	return b.agentForward, nil
+type agentExtensionProcess struct {
+	conn net.Conn
 }
 
-func (b *agentForwardExecBackend) Extension(context.Context, backend.ExtensionRequest) (backend.ExtensionProcess, error) {
-	return nil, errors.New("unexpected Extension call")
-}
+func (p *agentExtensionProcess) Stdin() io.WriteCloser { return p.conn }
+func (p *agentExtensionProcess) Stdout() io.ReadCloser { return p.conn }
+func (p *agentExtensionProcess) Stderr() string        { return "" }
+func (p *agentExtensionProcess) Wait() error           { return nil }
+func (p *agentExtensionProcess) Close() error          { return p.conn.Close() }
 
-func (b *agentForwardExecBackend) SFTP(context.Context, backend.StreamRequest) (int, error) {
-	return 1, errors.New("unexpected SFTP call")
-}
-
-func (b *agentForwardExecBackend) SCP(context.Context, backend.SCPRequest) (int, error) {
-	return 1, errors.New("unexpected SCP call")
-}
-
-type blockingAgentForward struct {
+type agentExtensionHost struct {
 	socketPath string
 	closed     chan struct{}
 	closeOnce  sync.Once
 
-	mu         sync.Mutex
-	closeCount int
+	mu       sync.Mutex
+	requests int
 }
 
-func newBlockingAgentForward(socketPath string) *blockingAgentForward {
-	return &blockingAgentForward{socketPath: socketPath, closed: make(chan struct{})}
+func newAgentExtensionHost(socketPath string) *agentExtensionHost {
+	return &agentExtensionHost{socketPath: socketPath, closed: make(chan struct{})}
 }
 
-func (f *blockingAgentForward) SocketPath() string {
-	return f.socketPath
-}
-
-func (f *blockingAgentForward) Accept(ctx context.Context) (ioproxy.HalfCloser, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-f.closed:
-		return nil, context.Canceled
+func (h *agentExtensionHost) HandleRequest(_ context.Context, _ protocol.ServerConn, input protocol.RequestInput) protocol.RequestReply {
+	if input.RequestType != extension.BuiltinAgent {
+		return protocol.RequestReply{}
+	}
+	h.mu.Lock()
+	h.requests++
+	h.mu.Unlock()
+	return protocol.RequestReply{
+		Accepted:     true,
+		EnvOverrides: map[string]string{"SSH_AUTH_SOCK": h.socketPath},
 	}
 }
 
-func (f *blockingAgentForward) Close() error {
-	f.closeOnce.Do(func() {
-		f.mu.Lock()
-		f.closeCount++
-		f.mu.Unlock()
-		close(f.closed)
-	})
-	return nil
+func (h *agentExtensionHost) HandleSessionClosed(string) {
+	h.closeOnce.Do(func() { close(h.closed) })
 }
 
-func (f *blockingAgentForward) CloseCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.closeCount
+func (h *agentExtensionHost) HandleChannelOpen(_ context.Context, _ protocol.ServerConn, channel *protocol.IncomingChannel) {
+	_ = channel.Reject(protocol.ErrorNotFound, "unsupported channel")
 }
+
+func (h *agentExtensionHost) requestCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.requests
+}
+
+var _ protocol.ServerHandler = (*agentExtensionHost)(nil)
+var _ backend.ExtensionProcess = (*agentExtensionProcess)(nil)
 
 func TestStartMetricsServerServesMetricsAndHealthChecks(t *testing.T) {
 	recorder := metrics.NewPrometheusRecorder(nil, metrics.PrometheusOptions{})
@@ -545,20 +539,8 @@ func (b benchmarkBackend) PortForward(ctx context.Context, _ backend.PortForward
 	}
 	return conn.(*net.TCPConn), nil
 }
-func (benchmarkBackend) RemoteForward(context.Context, backend.RemoteForwardRequest) (backend.RemoteForward, error) {
-	return nil, errors.New("not implemented")
-}
-func (benchmarkBackend) AgentForward(context.Context, backend.AgentForwardRequest) (backend.AgentForward, error) {
-	return nil, errors.New("not implemented")
-}
 func (benchmarkBackend) Extension(context.Context, backend.ExtensionRequest) (backend.ExtensionProcess, error) {
 	return nil, errors.New("not implemented")
-}
-func (benchmarkBackend) SFTP(context.Context, backend.StreamRequest) (int, error) {
-	return 1, errors.New("not implemented")
-}
-func (benchmarkBackend) SCP(context.Context, backend.SCPRequest) (int, error) {
-	return 1, errors.New("not implemented")
 }
 
 type benchmarkAuditSink struct{}

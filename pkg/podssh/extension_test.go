@@ -12,7 +12,7 @@ import (
 	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
-	"xiaoshiai.cn/kube-ssh/pkg/extension"
+	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
@@ -223,7 +223,7 @@ func (b *extensionTestBackend) Extension(ctx context.Context, _ backend.Extensio
 	gatewaySide, extensionSide := net.Pipe()
 	handler := &extensionTestHandler{backend: b}
 	go func() {
-		_ = extension.Serve(ctx, extensionSide, extensionSide, handler)
+		_ = protocol.Serve(ctx, extensionSide, handler)
 	}()
 	return &extensionTestProcess{conn: gatewaySide, handler: handler}, nil
 }
@@ -232,28 +232,37 @@ type extensionTestHandler struct {
 	backend *extensionTestBackend
 }
 
-func (h *extensionTestHandler) HandleRequest(ctx context.Context, conn extension.ServerConn, input extension.RequestInput) extension.RequestReply {
+func (h *extensionTestHandler) HandleRequest(ctx context.Context, conn protocol.ServerConn, input protocol.RequestInput) protocol.RequestReply {
 	if input.RequestType != "x11-req" {
-		return extension.RequestReply{}
+		return protocol.RequestReply{}
 	}
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		stream, err := conn.OpenChannel(ctx, "x11", cryptossh.Marshal(struct {
+		remote, err := conn.OpenChannel(ctx, input.ChannelID, "x11", cryptossh.Marshal(struct {
 			OriginHost string
 			OriginPort uint32
 		}{OriginHost: "127.0.0.1", OriginPort: 1234}))
 		if err != nil {
 			return
 		}
-		_, _ = stream.Write([]byte("ping"))
+		defer remote.Close()
+		_, _ = remote.Write([]byte("ping"))
 		buffer := make([]byte, len("pong"))
-		if _, err := io.ReadFull(stream, buffer); err != nil {
+		if _, err := io.ReadFull(remote, buffer); err != nil {
 			return
 		}
-		_, _ = io.Copy(stream, stream)
-		_ = stream.Close()
+		for {
+			echo := make([]byte, 1024)
+			n, err := remote.Read(echo)
+			if n > 0 {
+				_, _ = remote.Write(echo[:n])
+			}
+			if err != nil {
+				return
+			}
+		}
 	}()
-	return extension.RequestReply{
+	return protocol.RequestReply{
 		Accepted: true,
 		EnvOverrides: map[string]string{
 			"DISPLAY":    "127.0.0.1:10.0",
@@ -266,18 +275,18 @@ func (h *extensionTestHandler) HandleSessionClosed(sessionID string) {
 	h.backend.sessionClosed <- sessionID
 }
 
-func (h *extensionTestHandler) HandleStream(_ context.Context, conn extension.ServerConn, header extension.StreamOpenHeader, stream *extension.Stream) {
-	if header.Kind != extension.StreamKindSubsystem {
-		_ = extension.WriteFrame(stream, extension.StreamAck{OK: false, Error: "unsupported stream"})
+func (h *extensionTestHandler) HandleChannelOpen(_ context.Context, conn protocol.ServerConn, channel *protocol.IncomingChannel) {
+	if channel.ChannelType == "" {
+		_ = channel.Reject(protocol.ErrorNotFound, "unsupported channel")
 		return
 	}
-	if err := extension.WriteFrame(stream, extension.StreamAck{OK: true}); err != nil {
+	if err := channel.Confirm(); err != nil {
 		return
 	}
-	data, _ := io.ReadAll(stream)
-	_, _ = stream.Write(append([]byte("subsystem:"), data...))
-	_ = conn.SendStreamExit(header.SessionID, 0)
-	_ = stream.CloseWrite()
+	data, _ := io.ReadAll(channel)
+	_, _ = channel.Write(append([]byte("subsystem:"), data...))
+	_ = conn.SendChannelExit(channel.ChannelID, 0)
+	_ = channel.CloseWrite()
 }
 
 type extensionTestProcess struct {

@@ -38,7 +38,7 @@ dependency direction, or the canonical flow.
 
 | Refactor | Direction |
 | --- | --- |
-| Split `pkg/extension` | Keep the wire format and stream helpers in `extension`; move the gateway client, extension server, directory resolver, and gateway guardrails to separate packages so the extension SDK does not import gateway protocol packages. |
+| Split `pkg/extension` | Keep the wire format and stream helpers in `extension`; move the gateway client, extension server, directory resolver, and gateway guardrails to separate packages so the extension client/server does not import gateway protocol packages. |
 | Unify capability names | Choose `apis/ssh/v1.Capability` or a neutral constants package; make `pkg/authz` and `pkg/accesspolicy` read that one representation. |
 | Deduplicate extension defaults | Define max outbound streams, start timeout, grace period, and environment allowlist in one owner; gateway configuration and `podssh` read the same values. |
 | Remove `accesspolicy` → `sshproxy` | Move External target construction to a target-owned constructor, or inject a target factory from `gateway`; policy keeps no adapter import. |

@@ -16,7 +16,7 @@ complete capability, at a seam where callers and tests can exercise it.
    guarantee; remove any pass-through hop.
 3. **Check dependency direction.** List every import edge the change adds.
    `gateway` may compose protocol adapters and backends; adapters point down to
-   their transport and helper seams; policy, wire protocols, and SDKs do not
+   their transport and helper seams; policy, wire protocols, and protocol clients do not
    import the composition root. Completion: the new edges keep the graph
    acyclic and point toward lower-level owners.
 4. **Build the facts table.** For each state or decision, name its owner, its

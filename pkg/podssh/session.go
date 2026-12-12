@@ -2,10 +2,19 @@ package podssh
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"path"
 	"strings"
+	"time"
 
+	cryptossh "golang.org/x/crypto/ssh"
+	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
+	"xiaoshiai.cn/kube-ssh/pkg/extension"
+	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
+	"xiaoshiai.cn/kube-ssh/pkg/metrics"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
@@ -21,17 +30,35 @@ func (s *Protocol) handleSession(sess sshprotocol.ServerSession) int {
 }
 
 func (s *Protocol) handleSCP(sess sshprotocol.ServerSession) int {
+	session, ok := sess.(*serverSession)
+	if !ok {
+		return 1
+	}
 	operation := sessionOperation(sshprotocol.RequestExec, sess.RawCommand())
 	return s.runSessionOperation(sess, operation, false, func(ctx context.Context) (int, error) {
-		return s.backend.SCP(ctx, backend.SCPRequest{
-			StreamRequest: backend.StreamRequest{
-				Target: s.target,
-				Stdin:  sess,
-				Stdout: sess,
-				Stderr: sess.Stderr(),
-			},
-			Args: sess.Command()[1:],
+		remote, err := s.openBuiltinStream(ctx, session.conn, protocol.ChannelOpenRequest{
+			ChannelType: extension.BuiltinSCP,
+			SessionID:   session.id,
+			Data:        extension.EncodeCommand(sess.Command()[1:]),
 		})
+		if err != nil {
+			return 1, err
+		}
+		defer remote.Close()
+		proxyErr := s.proxySCP(ctx, session.Channel, remote)
+		exitCode := 0
+		if proxyErr != nil {
+			exitCode = 1
+		}
+		select {
+		case code, ok := <-remote.Exit:
+			if ok {
+				exitCode = code
+			}
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
+		return exitCode, proxyErr
 	})
 }
 
@@ -42,9 +69,6 @@ func (s *Protocol) resolveSession(sess sshprotocol.ServerSession) (sshprotocol.O
 
 	ptyInfo, winCh, isPty := sess.Pty()
 	env := s.filterEnv(sess.Environ())
-	if socket := sess.AgentForwardSocket(); socket != "" {
-		env = appendEnvOverride(env, sshprotocol.EnvironmentSSHAuthSock, socket)
-	}
 	if session, ok := sess.(sessionExtensionEnvironment); ok {
 		env = appendExtensionEnvironment(env, session.ExtensionEnvironment())
 	}
@@ -179,13 +203,81 @@ func (p *Protocol) filterEnv(envs []string) []string {
 }
 
 func (s *Protocol) handleSFTP(sess sshprotocol.ServerSession) int {
+	session, ok := sess.(*serverSession)
+	if !ok {
+		return 1
+	}
 	operation := sshprotocol.Operation{ChannelType: sshprotocol.ChannelSession, RequestType: sshprotocol.RequestSubsystem, Subsystem: sshprotocol.SubsystemSFTP}
 	return s.runSessionOperation(sess, operation, false, func(ctx context.Context) (int, error) {
-		return s.backend.SFTP(ctx, backend.StreamRequest{
-			Target: s.target,
-			Stdin:  sess,
-			Stdout: sess,
-			Stderr: sess.Stderr(),
+		remote, err := s.openBuiltinStream(ctx, session.conn, protocol.ChannelOpenRequest{
+			ChannelType: extension.BuiltinSFTP,
+			SessionID:   session.id,
 		})
+		if err != nil {
+			return 1, err
+		}
+		defer remote.Close()
+		if err := ioproxy.ProxyWithObserver(
+			ctx,
+			drainChannel{Channel: session.Channel},
+			remote,
+			s.metrics,
+			metrics.StreamKindSSHExtension,
+			metrics.StreamDirectionClientToBackend,
+			metrics.StreamDirectionBackendToClient,
+		); err != nil {
+			return 1, err
+		}
+		return 0, nil
 	})
+}
+
+func (s *Protocol) openBuiltinStream(ctx context.Context, conn cryptossh.Conn, request protocol.ChannelOpenRequest) (*protocol.Channel, error) {
+	client, err := s.extensions.builtinClient(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	return client.OpenChannel(ctx, request)
+}
+
+// drainChannel lets a built-in stream proxy finish without closing the SSH
+// channel. The session owner sends exit-status and closes the channel.
+type drainChannel struct {
+	cryptossh.Channel
+}
+
+func (drainChannel) Close() error      { return nil }
+func (drainChannel) CloseWrite() error { return nil }
+
+// proxySCP copies one SCP session stream until the extension finishes. The
+// client may keep stdin open while waiting for exit-status, so the proxy must
+// not wait for the client-to-extension direction to end.
+func (s *Protocol) proxySCP(ctx context.Context, channel cryptossh.Channel, remote *protocol.Channel) error {
+	s.metrics.StreamOpened(metrics.StreamKindSSHExtension)
+	defer s.metrics.StreamClosed(metrics.StreamKindSSHExtension)
+
+	extensionDone := make(chan error, 1)
+	go func() {
+		n, err := io.Copy(channel, remote)
+		s.metrics.StreamBytes(metrics.StreamKindSSHExtension, metrics.StreamDirectionBackendToClient, n)
+		extensionDone <- err
+	}()
+	go func() {
+		n, err := io.Copy(remote, channel)
+		s.metrics.StreamBytes(metrics.StreamKindSSHExtension, metrics.StreamDirectionClientToBackend, n)
+		_ = remote.CloseWrite()
+		_ = err
+	}()
+
+	select {
+	case err := <-extensionDone:
+		_ = remote.Close()
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		_ = remote.Close()
+		return nil
+	}
 }

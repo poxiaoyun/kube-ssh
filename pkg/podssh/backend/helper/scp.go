@@ -20,13 +20,13 @@ type scpOptions struct {
 	target    string
 }
 
-func RunSCP(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+func RunSCP(ctx context.Context, args []string, conn io.ReadWriteCloser) error {
 	opts, err := parseSCPOptions(args)
 	if err != nil {
 		return err
 	}
-	in = contextReader{ctx: ctx, reader: in}
-	out = contextWriter{ctx: ctx, writer: out}
+	in := contextReader{ctx: ctx, reader: conn}
+	out := contextWriter{ctx: ctx, writer: conn}
 	if opts.sink {
 		return runSCPSink(opts, in, out)
 	}

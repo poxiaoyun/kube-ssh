@@ -1,16 +1,14 @@
 package podssh
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"strconv"
 
 	cryptossh "golang.org/x/crypto/ssh"
-	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
-	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
+	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
+	"xiaoshiai.cn/kube-ssh/pkg/extension"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 
@@ -19,18 +17,10 @@ type remoteForwardRequest struct {
 	BindPort uint32
 }
 
-type remoteForwardSuccess struct {
-	BindPort uint32
+type remoteForwardState struct {
+	channelID uint32
+	finish    sshprotocol.FinishOperation
 }
-
-type remoteForwardChannelData struct {
-	DestAddr   string
-	DestPort   uint32
-	OriginAddr string
-	OriginPort uint32
-}
-
-type remoteForwardBind string
 
 func (p *Protocol) handleTCPIPForward(conn cryptossh.Conn, request *cryptossh.Request) (bool, []byte) {
 	data := remoteForwardRequest{}
@@ -38,7 +28,13 @@ func (p *Protocol) handleTCPIPForward(conn cryptossh.Conn, request *cryptossh.Re
 		slog.WarnContext(p.ctx, "parse tcpip-forward request failed", "err", err)
 		return false, nil
 	}
-	operation := sshprotocol.Operation{RequestType: sshprotocol.RequestTCPIPForward, BindHost: data.BindAddr, BindPort: data.BindPort}
+	bind := net.JoinHostPort(data.BindAddr, strconv.FormatUint(uint64(data.BindPort), 10))
+
+	operation := sshprotocol.Operation{
+		RequestType: sshprotocol.RequestTCPIPForward,
+		BindHost:    data.BindAddr,
+		BindPort:    data.BindPort,
+	}
 	finish, err := p.begin(operation)
 	if err != nil {
 		if finish != nil {
@@ -47,111 +43,92 @@ func (p *Protocol) handleTCPIPForward(conn cryptossh.Conn, request *cryptossh.Re
 		slog.WarnContext(p.ctx, "tcpip-forward denied", "reason", err)
 		return false, nil
 	}
-
-	forward, err := p.backend.RemoteForward(p.ctx, backend.RemoteForwardRequest{
-		Target:   p.target,
-		BindHost: data.BindAddr,
-		BindPort: data.BindPort,
-	})
+	client, err := p.extensions.builtinClient(p.ctx, conn)
 	if err != nil {
 		finish(sshprotocol.OperationResult{Err: err})
-		slog.ErrorContext(p.ctx, "tcpip-forward failed", "err", err)
 		return false, nil
 	}
-
-	actualPort := forward.ActualPort()
-	bind := newRemoteForwardBind(data.BindAddr, actualPort)
-	if !p.forwards.AddRemoteForward(bind, forward) {
-		_ = forward.Close()
-		err := errors.New("remote forward already exists")
+	channelID := client.AllocateChannelID()
+	entry := extensionKey{kind: extension.BuiltinKind, name: extension.BuiltinCore}
+	p.extensions.RegisterChannelPolicy(entry, channelID, "", []string{extension.BuiltinForwardedTCPIPChannel}, false)
+	reply, err := client.Request(p.ctx, protocol.RequestInput{
+		ChannelID:   channelID,
+		RequestType: extension.BuiltinTCPIPForward,
+		Payload:     request.Payload,
+	})
+	if err != nil || !reply.Accepted {
+		p.extensions.RemoveChannelPolicy(entry, channelID)
+		if err == nil {
+			err = errors.New("remote forwarding rejected")
+		}
 		finish(sshprotocol.OperationResult{Err: err})
 		return false, nil
 	}
 
-	slog.InfoContext(p.ctx, "remote forward start", "bind_host", data.BindAddr, "bind_port", data.BindPort, "actual_port", actualPort)
-	go p.serveRemoteForward(conn, bind, data.BindAddr, actualPort, forward, finish)
-	return true, cryptossh.Marshal(&remoteForwardSuccess{BindPort: actualPort})
+	var forwarded struct{ Port uint32 }
+	actualBind := bind
+	if err := cryptossh.Unmarshal(reply.ReplyPayload, &forwarded); err == nil {
+		actualBind = net.JoinHostPort(data.BindAddr, strconv.FormatUint(uint64(forwarded.Port), 10))
+	}
+	state := remoteForwardState{channelID: channelID, finish: finish}
+	p.remoteMu.Lock()
+	p.remoteForwards[bind] = state
+	p.remoteForwards[actualBind] = state
+	p.remoteMu.Unlock()
+	return true, reply.ReplyPayload
 }
 
-func (p *Protocol) handleCancelTCPIPForward(request *cryptossh.Request) (bool, []byte) {
+func (p *Protocol) handleCancelTCPIPForward(conn cryptossh.Conn, request *cryptossh.Request) (bool, []byte) {
 	data := remoteForwardRequest{}
 	if err := cryptossh.Unmarshal(request.Payload, &data); err != nil {
 		slog.WarnContext(p.ctx, "parse cancel-tcpip-forward request failed", "err", err)
 		return false, nil
 	}
-	bind := newRemoteForwardBind(data.BindAddr, data.BindPort)
-	if forward, ok := p.forwards.RemoveRemoteForward(bind); ok {
-		if err := forward.Cancel(); err != nil {
-			slog.WarnContext(p.ctx, "remote forward cancel failed", "err", err)
-			_ = forward.Close()
+	bind := net.JoinHostPort(data.BindAddr, strconv.FormatUint(uint64(data.BindPort), 10))
+	p.remoteMu.Lock()
+	state, ok := p.remoteForwards[bind]
+	if !ok {
+		p.remoteMu.Unlock()
+		return true, nil
+	}
+	for key, candidate := range p.remoteForwards {
+		if candidate.channelID == state.channelID {
+			delete(p.remoteForwards, key)
 		}
 	}
-	slog.InfoContext(p.ctx, "remote forward cancel", "bind_host", data.BindAddr, "bind_port", data.BindPort)
+	p.remoteMu.Unlock()
+
+	client, err := p.extensions.builtinClient(p.ctx, conn)
+	if err == nil {
+		_, err = client.Request(p.ctx, protocol.RequestInput{
+			ChannelID:   state.channelID,
+			RequestType: extension.BuiltinCancelTCPIPForward,
+			Payload:     request.Payload,
+		})
+	}
+	if err != nil {
+		slog.WarnContext(p.ctx, "cancel remote forward", "bind", bind, "err", err)
+	}
+	p.extensions.RemoveChannelPolicy(extensionKey{kind: extension.BuiltinKind, name: extension.BuiltinCore}, state.channelID)
+	state.finish(sshprotocol.OperationResult{})
 	return true, nil
 }
 
-func (p *Protocol) serveRemoteForward(
-	conn cryptossh.Conn,
-	bind remoteForwardBind,
-	bindHost string,
-	bindPort uint32,
-	forward backend.RemoteForward,
-	finish sshprotocol.FinishOperation,
-) {
-	var result sshprotocol.OperationResult
-	result.ActualBindPort = &bindPort
-	defer func() {
-		if current, ok := p.forwards.RemoveRemoteForward(bind); ok {
-			_ = current.Close()
+func (p *Protocol) closeRemoteForwards() {
+	p.remoteMu.Lock()
+	states := make([]remoteForwardState, 0, len(p.remoteForwards))
+	seen := make(map[uint32]bool, len(p.remoteForwards))
+	for _, state := range p.remoteForwards {
+		if seen[state.channelID] {
+			continue
 		}
-		finish(result)
-	}()
-
-	for {
-		stream, info, err := forward.Accept(p.ctx)
-		if err != nil {
-			if p.ctx.Err() != nil || errors.Is(err, context.Canceled) {
-				return
-			}
-			result.Err = err
-			slog.ErrorContext(p.ctx, "remote forward accept failed", "err", err)
-			return
-		}
-		go p.proxyRemoteForwardConnection(conn, stream, info, bindHost, bindPort)
+		seen[state.channelID] = true
+		states = append(states, state)
 	}
-}
-
-func (p *Protocol) proxyRemoteForwardConnection(
-	conn cryptossh.Conn,
-	stream ioproxy.HalfCloser,
-	info backend.RemoteForwardConnInfo,
-	bindHost string,
-	bindPort uint32,
-) {
-	payload := cryptossh.Marshal(&remoteForwardChannelData{
-		DestAddr:   bindHost,
-		DestPort:   bindPort,
-		OriginAddr: info.OriginHost,
-		OriginPort: info.OriginPort,
-	})
-	channel, requests, err := conn.OpenChannel(sshprotocol.ChannelForwardedTCPIP, payload)
-	if err != nil {
-		_ = stream.Close()
-		slog.WarnContext(p.ctx, "open forwarded-tcpip failed", "err", err)
-		return
+	p.remoteForwards = nil
+	p.remoteMu.Unlock()
+	for _, state := range states {
+		p.extensions.RemoveChannelPolicy(extensionKey{kind: extension.BuiltinKind, name: extension.BuiltinCore}, state.channelID)
+		state.finish(sshprotocol.OperationResult{})
 	}
-	go cryptossh.DiscardRequests(requests)
-	_ = ioproxy.ProxyWithObserver(
-		p.ctx,
-		channel,
-		stream,
-		p.metrics,
-		metrics.StreamKindRemoteForward,
-		metrics.StreamDirectionClientToBackend,
-		metrics.StreamDirectionBackendToClient,
-	)
-}
-
-func newRemoteForwardBind(host string, port uint32) remoteForwardBind {
-	return remoteForwardBind(net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)))
 }

@@ -20,7 +20,7 @@ import (
 func RunExecExtension(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("exec-extension", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	kind := flags.String("kind", "", "extension entry kind: requests, subsystems, or channels")
+	kind := flags.String("kind", "", "extension entry kind: builtins, requests, subsystems, or channels")
 	name := flags.String("name", "", "extension entry name")
 	grace := flags.Duration("grace-period", 5*time.Second, "time between SIGTERM and SIGKILL for the extension process group")
 	var extensionRoots []string
@@ -33,6 +33,20 @@ func RunExecExtension(ctx context.Context, args []string, stdin io.Reader, stdou
 	}
 	if *grace <= 0 {
 		return fmt.Errorf("grace period must be positive")
+	}
+	if *kind == extension.BuiltinKind {
+		if *name != extension.BuiltinCore {
+			return fmt.Errorf("unsupported built-in extension %q", *name)
+		}
+		stdinReadCloser, ok := stdin.(io.ReadCloser)
+		if !ok {
+			return fmt.Errorf("built-in extension requires a closable stdin")
+		}
+		stdoutWriteCloser, ok := stdout.(io.WriteCloser)
+		if !ok {
+			return fmt.Errorf("built-in extension requires a closable stdout")
+		}
+		return ServeBuiltin(ctx, stdinReadCloser, stdoutWriteCloser)
 	}
 
 	path, err := extension.Resolve(extensionRoots, *kind, *name)

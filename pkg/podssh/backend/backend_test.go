@@ -57,9 +57,9 @@ func TestIsPodLoopbackHost(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.host, func(t *testing.T) {
-			got := isPodLoopbackHost(tt.host)
+			got := IsPodLoopbackHost(tt.host)
 			if got != tt.want {
-				t.Fatalf("isPodLoopbackHost(%q) = %t, want %t", tt.host, got, tt.want)
+				t.Fatalf("IsPodLoopbackHost(%q) = %t, want %t", tt.host, got, tt.want)
 			}
 		})
 	}

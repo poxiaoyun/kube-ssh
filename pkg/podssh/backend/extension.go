@@ -6,9 +6,27 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	helperpkg "xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
 )
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // Extension starts one container extension entry through kube-ssh-helper and
 // exposes its protocol stream. The helper owns directory resolution, process

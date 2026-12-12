@@ -23,19 +23,21 @@ use cases.
 
 Core principles:
 
-- **One extension model, one shape.** Every container-side extension is an
-  executable under the target container's configured extension roots. It can
-  be written in any language (Go, Rust, C++, and so on) and speaks one
-  bidirectional multiplexed protocol based on `yamux`.
+- **One extension model, one wire shape.** Every extension entry speaks the
+  same `yamux` protocol. The helper serves a trusted built-in core in-process
+  for SFTP, SCP, local dialing, agent forwarding, and remote forwarding.
+  External extensions are executables under the configured extension roots and
+  can be written in any language (Go, Rust, C++, and so on).
 - **The gateway is a tunnel and security guardrail.** The `kube-ssh` gateway
   and `kube-ssh-helper` contain no X11, Wayland, or other extension business
   logic. They own authentication, target resolution, `ssh_extension`
   authorization, audit, security guardrails, and the generic mapping between
   SSH primitives and `yamux`.
-- **One capability.** There is no separate extension capability beyond
-  `ssh_extension`. Pod SSH and External Access authorize all non-built-in SSH
-  extensions through `ssh_extension`. Pod targets map to `pods/exec` (`create`)
-  in Kubernetes SubjectAccessReview.
+- **One capability per operation.** Built-in SSH capabilities
+  (`shell`, `exec`, `scp`, `sftp`, `local_forward`, `remote_forward`, and
+  `agent_forward`) keep their own authorization labels. Non-built-in entries use
+  `ssh_extension`. Pod extension operations map to `pods/exec` (`create`) in
+  Kubernetes SubjectAccessReview.
 - **Standard protocol compatibility.** Standard OpenSSH `ssh -X` clients and
   the `kube-ssh-desktop` X11 mode both use RFC 4254 `x11-req` and a
   server-initiated `x11` channel. A container `x11` extension handles them
@@ -43,26 +45,30 @@ Core principles:
 
 ### 1.1 Goals
 
-- Support container extensions written in any language (for example a Go `x11`
-  extension or the Rust Wayland agent). Extensions can process session
-  requests, subsystems, and channels, inject restricted environment variables,
-  and ask the gateway to open SSH channels toward the client.
+- Support a trusted built-in extension core and container extensions written in
+  any language (for example a Go `x11` extension or the Rust Wayland agent).
+  Extensions can process session requests, subsystems, and channels, inject
+  restricted environment variables, and ask the gateway to open SSH channels
+  toward the client.
 - Use fixed extension roots in the target container. Deployment can populate
   them from an `initContainer` into `emptyDir` or `tmpfs` (mounted
   `readOnly: true` in the target) or bake them into the image.
-- Let `kube-ssh-helper` own process discovery, process-group creation (PGID),
-  and `PR_SET_PDEATHSIG` on the direct child. When the SSH connection ends, the
-  helper reclaims the process group with `-pgid`. When one subsystem ends, the
-  extension observes EOF and cleans up that session's runtime itself.
+- Let `kube-ssh-helper` own extension hosting. Built-in entries run in the
+  helper process. External entries get process discovery, process-group creation
+  (PGID), and `PR_SET_PDEATHSIG` on the direct child. When the SSH connection
+  ends, the helper reclaims an external process group with `-pgid`. When one
+  subsystem ends, the extension observes EOF and cleans up that session's
+  runtime itself.
 
 ### 1.2 Non-goals
 
 - No separate extension capability or dynamic capability registry.
 - No in-process extension interface or Go `.so` loading in the gateway, and no
   out-of-process gRPC extension process on the gateway side.
-- No change to the implementation or authorization ownership of built-in
+- No change to the authorization ownership or SSH wire semantics of built-in
   capabilities (`shell`, `exec`, `scp`, `sftp`, `direct-tcpip`,
-  `tcpip-forward`, and `agent_forward`).
+  `tcpip-forward`, and `agent_forward`). Their helper-side handlers move into
+  the built-in extension core.
 - The SSH client cannot specify an arbitrary container binary path or command
   line. Routing is limited to controlled entries under the extension roots.
 - No change to the transparent upstream passthrough model of External Access
@@ -75,10 +81,12 @@ Core principles:
 
 | Term | Meaning |
 | --- | --- |
-| Extension | A container-side executable that handles one SSH entry through the extension protocol. Written as "container extension" when the container location matters. |
+| Extension | A handler that serves one SSH entry through the extension protocol. Written as "container extension" when the container location matters. |
+| Built-in extension | A trusted handler compiled into `kube-ssh-helper` and served in the helper process. |
+| External extension | An executable under an extension root, started as a child process by the helper. |
 | Extension root | One configured directory that contains the `requests`, `subsystems`, and `channels` entry directories. |
 | Extension entry | One `(kind, name)` pair resolved under an extension root, for example `requests/x11-req`. |
-| Extension process | The OS process started by `kube-ssh-helper exec-extension` for one extension entry. |
+| Extension process | The helper process for the built-in core, or the child process started by `kube-ssh-helper exec-extension` for one external entry. |
 | Gateway | The `kube-ssh` process that terminates inbound SSH, resolves targets, authorizes operations, records audit, and relays extension streams. |
 | Helper | The `kube-ssh-helper` binary injected into the target container to host extensions and provide helper capabilities. |
 
@@ -100,13 +108,13 @@ kube-ssh gateway (core: authentication / target resolution / ssh_extension
   |
   | (API Server pods/exec or CRI v1 streaming carrying one yamux session)
   v
-container kube-ssh-helper exec-extension (root resolution + PGID/Pdeathsig)
-  v
-configured extension roots (default /run/kube-ssh/extensions,
-                               /usr/libexec/kube-ssh/extensions)
-  |-- requests/x11-req                 -> ../bin/x11      (standalone Go binary)
-  |-- subsystems/wayland@xiaoshiai.cn  -> ../bin/wayland  (standalone Rust binary)
-  \-- channels/<custom-channel>        -> ../bin/<custom> (any language)
+container kube-ssh-helper exec-extension
+  |-- builtins/core (trusted in-process handlers: sftp / scp / dial /
+  |                  agent / remote forwarding)
+  \-- external entries (configured extension roots)
+        |-- requests/x11-req                 -> ../bin/x11      (Go binary)
+        |-- subsystems/wayland@xiaoshiai.cn  -> ../bin/wayland  (Rust binary)
+        \-- channels/<custom-channel>        -> ../bin/<custom> (any language)
 ```
 
 ## 3. Extension layout and routing
@@ -116,6 +124,9 @@ configured extension roots (default /run/kube-ssh/extensions,
 The container searches two controlled extension roots in priority order. The
 gateway may override the roots through its configuration; client input and
 container environment variables never select them.
+
+The trusted `builtins/core` entry is compiled into the helper and is never
+resolved from these roots.
 
 1. `/run/kube-ssh/extensions` — recommended for an `initContainer` that writes an
    `emptyDir` or `tmpfs` volume mounted `readOnly: true` into the target.
@@ -188,32 +199,31 @@ containers:
 
 ## 4. Authorization and audit
 
-### 4.1 `ssh_extension` authorization paths
+### 4.1 Authorization paths
 
-All Pod non-built-in SSH extensions use `authz.CapabilitySSHExtension`
-(`"ssh_extension"`) and `gateway.connectionExtensionOperationSpec`:
+Built-in capabilities authorize their own labels. The table below shows the
+non-built-in entries that use `authz.CapabilitySSHExtension` (`"ssh_extension"`)
+and `gateway.connectionExtensionOperationSpec`:
 
 | Trigger | `Attributes.Path` | `Attributes.Extra` |
 | --- | --- | --- |
 | Non-built-in session request (for example `x11-req`) | `<target>/channels/<ch>/requests/<req>` | `channel_type`, `request_type` |
 | Non-built-in session subsystem (for example `wayland@xiaoshiai.cn`) | `<target>/channels/session/requests/subsystem/subsystems/<name>` | `channel_type="session"`, `request_type="subsystem"`, `subsystem` |
 | Non-built-in inbound SSH channel | `<target>/channels/<ch>` | `channel_type` |
-| Extension-initiated `open_channel` (for example `x11`) | `<target>/outbound-channels/<ch>` | `direction="outbound"`, `channel_type` |
 
 ### 4.2 Authorization and Kubernetes SAR mapping
 
 - `ssh_extension` is disabled by default and must be enabled explicitly in
   policy or an `Access`. External webhooks and fine-grained policy authorize
   individual entries through `Attributes.Path` and `Attributes.Extra` using
-  `request_type`, `subsystem`, `channel_type`, and `direction`.
+  `request_type`, `subsystem`, and `channel_type`.
 - The built-in `Access` capability policy operates on capability names and does
   not inspect extension entries. To restrict `ssh_extension` to specific
   entries, use an authorization webhook with `Attributes.Path`, or split the
   policy across `Access` resources.
-- `x11-req` and the later extension-initiated `x11` outbound channel are two
-  independent authorization decisions. A policy that limits X11 by entry must
-  allow both `<target>/channels/session/requests/x11-req` and
-  `<target>/outbound-channels/x11`.
+- After an operation is authorized, the gateway registers the channel types that
+  its extension may open. `ext.open_channel` consults that policy and does not
+  re-run the SSH entry authorization.
 - **Kubernetes SAR mapping.** Pod extensions start through a container exec, so
   `KubernetesSARAuthorizer` maps `CapabilitySSHExtension` with `targets="kube"`
   directly to `pods/exec` (`create`) on the target Pod. External targets keep
@@ -226,144 +236,26 @@ All Pod non-built-in SSH extensions use `authz.CapabilitySSHExtension`
   `capability="ssh_extension"`, entry metadata (`channel_type`, `request_type`,
   `subsystem`, `direction`), authorization decision, exit code, duration, and
   bidirectional byte metrics.
-- The first protocol version accepts no free-form audit fields from extensions.
+- The protocol accepts no free-form audit fields from extensions.
   Extension payloads, credentials, X11 cookies, and bootstrap tickets never
   enter logs, audit, or metrics. This removes the risk of an extension writing
   secrets into the audit stream.
 
 ## 5. Wire protocol
 
-The gateway and any language extension use one cross-language protocol: a
-single `yamux` session over the controlled `stdin` and `stdout` provided by
-`kube-ssh-helper`. The gateway is the `yamux` client; the container extension is
-the `yamux` server. Go implementations use `hashicorp/yamux`; Rust
-implementations use the `yamux` crate.
+The complete wire contract is in
+[extension-protocol/PROTOCOL.md](extension-protocol/PROTOCOL.md). It defines the
+binary frame format, TLV fields, channel model, built-in names, and
+request/stream/reverse-channel sequences.
 
-### 5.1 Stream layout
+Go callers use the `extension-protocol` client and server (`Client`, `Serve`,
+`Request`, and `OpenChannel`). The frame, field, and message codecs stay inside
+that module.
 
-- **Stream #0 (bidirectional control stream).** The first `yamux` stream the
-  gateway opens carries JSON control messages with a 4-byte big-endian length
-  prefix (maximum 1 MiB) and an `id` that correlates requests with replies.
-  After accepting the control stream, the extension sends `ext.hello`
-  (`type="ext.hello"`, `protocolVersion="v1"`) first. The gateway sends no other
-  control messages until the version matches. A version mismatch or a
-  disconnect before the handshake counts as an extension start failure.
-- **Stream #1..N (bidirectional data streams).** Each data stream starts with one
-  JSON header frame with a 4-byte big-endian length prefix. After the peer's
-  single JSON acknowledgement, the stream switches to a zero-framing raw byte
-  stream in both directions. Half-close follows TCP and SSH semantics.
-
-### 5.2 SSH primitives
-
-All primitives express RFC 4254 concepts only. They carry no X11, Wayland, or
-other business fields.
-
-#### 1. `ext.request` (gateway to extension, control stream)
-
-Forwards a non-built-in SSH session request from the client.
-
-Request:
-
-```json
-{
-  "id": 1,
-  "type": "ext.request",
-  "scope": "session",
-  "sessionId": "s-1",
-  "requestType": "x11-req",
-  "wantReply": true,
-  "payload": "<base64 raw RFC 4254 payload>"
-}
-```
-
-Response:
-
-```json
-{
-  "id": 1,
-  "type": "ext.request_reply",
-  "accepted": true,
-  "replyPayload": "<base64 optional>",
-  "envOverrides": {
-    "DISPLAY": "127.0.0.1:10.0",
-    "XAUTHORITY": "/tmp/kube-ssh-x11-xxx/Xauthority"
-  }
-}
-```
-
-- When `scope == "session"` and `accepted == true`, the gateway stores the
-  guardrail-validated `envOverrides` for that `sessionId` and applies them to a
-  later `shell` or `exec` in the session, after filtering the client's `env`
-  requests.
-- On `accepted == false`, the gateway replies to the client with
-  `request.Reply(false, nil)`. Other operations in the session remain available.
-
-#### 2. `ext.session_closed` (gateway to extension, control stream, one-way)
-
-When an SSH session that called `ext.request` ends, the gateway sends:
-
-```json
-{
-  "type": "ext.session_closed",
-  "sessionId": "s-1"
-}
-```
-
-Extensions use this notification to implement the two-stage session and
-connection lifecycle. For example, the X11 extension stops accepting new
-connections and removes the temporary `Xauthority` while keeping open `x11`
-data streams until the SSH connection closes.
-
-#### 3. `ext.stream` (gateway to extension, new data stream)
-
-Forwards a non-built-in SSH subsystem or custom inbound channel.
-
-The gateway opens a new `yamux` stream and sends a header:
-
-```json
-{
-  "kind": "subsystem",
-  "name": "wayland@xiaoshiai.cn",
-  "sessionId": "s-2",
-  "extraData": "<base64 optional for a custom channel>"
-}
-```
-
-After the extension confirms that the entry is ready with `{"ok": true}`, the
-gateway replies to the SSH client with `request.Reply(true, nil)` (RFC 4254
-§6.5) or accepts the inbound channel. Both sides then pass raw bytes. If entry
-resolution, process start, or the first-frame handshake fails (for example
-`{"ok": false}`), the gateway replies with `request.Reply(false, nil)` or
-rejects the channel. It does not disguise the failure as a non-zero
-`exit-status`.
-
-After a successfully started subsystem finishes, the extension closes the
-stream and reports `{"type":"ext.stream_exit","sessionId":"s-2","exitCode":0}`
-on the control stream. The gateway maps that to SSH `exit-status`
-(RFC 4254 §6.10).
-
-#### 4. `ext.open_channel` (extension to gateway, new data stream)
-
-The extension asks the gateway to open a new SSH channel toward the SSH client.
-
-The extension opens a new `yamux` stream and sends a header:
-
-```json
-{
-  "kind": "open_channel",
-  "channelType": "x11",
-  "extraData": "<base64 raw RFC 4254 channel extra data>"
-}
-```
-
-The gateway validates security guardrails and concurrency limits, then calls
-`conn.OpenChannel(channelType, extraData)`:
-
-- If the client accepts, the gateway replies `{"ok": true}` on that `yamux`
-  stream, passes raw bytes in both directions, and records stream metrics
-  (`stream_kind="ssh_extension"`).
-- If a guardrail or the client rejects, the gateway replies
-  `{"ok": false, "error": "..."}` and closes the stream.
+The protocol has no version field or feature negotiation. The gateway, helper,
+and extensions must be built against the same protocol module release. The
+protocol carries no free-form extension audit fields; the gateway records
+operation metadata from its own state.
 
 ## 6. Helper hosting contract
 
@@ -371,11 +263,16 @@ The gateway validates security guardrails and concurrency limits, then calls
 `exec-extension` in `Manifest.Capabilities`:
 
 ```text
-kube-ssh-helper exec-extension --kind <requests|subsystems|channels> --name <entry> \
+kube-ssh-helper exec-extension --kind <builtins|requests|subsystems|channels> --name <entry> \
   [--extension-root <root> ...] [--grace-period 5s]
 ```
 
-Its responsibility is limited to process hosting inside the container:
+**Built-in core.** `--kind builtins --name core` starts the trusted in-process
+host for SFTP, SCP, local dialing, agent forwarding, and remote forwarding. The
+helper does not start a child process for these entries. The host serves each
+session as an extension stream or request on the connection's `yamux` session.
+
+**External entries.** Other entries resolve and run as child processes:
 
 1. Resolve and validate the executable under the gateway-provided
    `--extension-root` roots, using the defaults when no root is passed.
@@ -391,10 +288,10 @@ Its responsibility is limited to process hosting inside the container:
    (`kill(-pgid, SIGTERM)`), wait for `--grace-period` (default 5s), and then send
    `kill(-pgid, SIGKILL)` to reclaim surviving processes in the group.
 
-**Process cleanup boundaries**
+**External process cleanup boundaries**
 
 - `kill(-pgid, sig)` reaches only processes that remain in the same process
-  group. The extension and its helper processes must not call `setsid()` or
+  group. The external extension and its helper processes must not call `setsid()` or
   `setpgid()` to leave the inherited group. An extension that does so owns its
   own cleanup before exit.
 - `PR_SET_PDEATHSIG` applies only to the direct child that set the flag (the
@@ -472,6 +369,30 @@ The target desktop container provides the Rust `kube-ssh-desktop-agent` at
      exec stream. `kube-ssh-helper` sends `SIGTERM` and then `SIGKILL` to the
      process group (`-pgid`) as a fallback for the agent and its group.
 
+### 7.3 Built-in capability flows
+
+The gateway parses each built-in SSH operation, authorizes its capability, and
+then invokes the built-in core:
+
+- **SFTP**: `subsystem sftp` authorizes `sftp`, opens
+  `ext.stream(kind="subsystem", name="sftp")`, and passes the session channel
+  bytes. The built-in SFTP handler serves them and closes the stream.
+- **SCP**: `exec scp -t|-f ...` authorizes `scp`, opens
+  `ext.stream(kind="session", name="scp", command=argv[1:])`, and passes the
+  session channel bytes. The built-in SCP handler reports `ext.stream_exit`,
+  which the gateway maps to SSH `exit-status`.
+- **Local dialing**: a non-loopback `direct-tcpip` authorizes `local_forward`,
+  opens `ext.stream(kind="channel", name="dial", extraData=DialRequest)`, and
+  proxies bytes. The built-in dial handler dials from the Pod network namespace.
+- **Agent forwarding**: `auth-agent-req@openssh.com` authorizes
+  `agent_forward`, sends `ext.request(type="auth-agent-req@openssh.com")`, and
+  injects the returned `SSH_AUTH_SOCK`. Each socket connection opens an
+  `auth-agent@openssh.com` channel through `ext.open_channel`.
+- **Remote forwarding**: `tcpip-forward` authorizes `remote_forward`, sends
+  `ext.request(type="tcpip-forward")`, and returns the actual port. Each
+  accepted connection opens a `forwarded-tcpip` channel through
+  `ext.open_channel`. `cancel-tcpip-forward` closes the listener.
+
 ## 8. Security guardrails and invariants
 
 Container extensions can request `envOverrides` and `ext.open_channel`. The
@@ -481,56 +402,63 @@ gateway and `kube-ssh-helper` enforce these non-bypassable guardrails:
    binaries with an `initContainer` into `emptyDir` or `tmpfs` and mounts them
    `readOnly: true` in the target, preventing workload processes from replacing
    the extension binary.
-2. **Authorization before effect.** Every non-built-in request, subsystem, and
-   inbound channel passes `ssh_extension` authorization before the container
-   extension starts. Extension-initiated `ext.open_channel` requests are also
-   subject to gateway validation and authorization.
+2. **Authorization before effect.** Built-in operations authorize their SSH
+   capability (`sftp`, `scp`, `local_forward`, `agent_forward`, or
+   `remote_forward`) before the built-in handler runs. Non-built-in requests,
+   subsystems, and inbound channels authorize `ssh_extension`. Extension-
+   initiated `ext.open_channel` requests use the policy registered by that
+   authorized operation.
 3. **Strict `envOverrides` rules.**
    - The gateway denies an extension override of high-risk and core variables:
      `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `PATH`, `HOME`, `SHELL`,
-     `USER`, `IFS`, `SSH_AUTH_SOCK`, and `KUBERNETES_*`.
+     `USER`, `IFS`, `SSH_AUTH_SOCK`, and `KUBERNETES_*`. Only the authorized
+     `agent_forward` operation may inject `SSH_AUTH_SOCK`.
    - The gateway `extension.envOverrides` configuration restricts names an
      extension may inject. The default is `DISPLAY` and `XAUTHORITY`; operators
      can extend the allowlist per access method.
    - Keys and values are validated strictly: no empty keys, no `=` in keys, no
      NUL bytes, and a bounded value length.
 4. **Strict `ext.open_channel` rules.**
-   - Extensions cannot open reserved channel types (`session`, `direct-tcpip`,
-     `forwarded-tcpip`, `auth-agent@openssh.com`).
+   - Reserved channel types are allowed only by the matching operation policy:
+     `agent_forward` may open `auth-agent@openssh.com`, and `remote_forward`
+     may open `forwarded-tcpip`. An `ssh_extension` session cannot open
+     reserved types.
    - Each SSH connection bounds active extension-initiated streams (default 64,
      configurable). Excess requests are rejected and recorded in warnings and
      metrics.
    - Each extension process binds to exactly one authenticated SSH connection
      and cannot reach other users or connections.
 5. **Credential hygiene.** Extension payloads, `replyPayload`, and data stream
-   bytes never enter logs, audit, or metrics. The first protocol version accepts
+   bytes never enter logs, audit, or metrics. The protocol accepts
    no free-form extension audit fields; the gateway generates audit content from
    its own controlled metadata.
-6. **Process cleanup fallback.** `kube-ssh-helper exec-extension` starts the
-   extension main process in its own PGID and sets `Pdeathsig` on the direct
-   child. Connection closure sends `SIGTERM` and then `SIGKILL` to the group.
-   Extensions must release their own children on single-stream EOF and must not
-   leave the inherited process group.
+6. **Process cleanup fallback.** For external entries,
+   `kube-ssh-helper exec-extension` starts the child in its own PGID and sets
+   `Pdeathsig` on the direct child. Connection closure sends `SIGTERM` and then
+   `SIGKILL` to the group. External extensions must release their own children
+   on single-stream EOF and must not leave the inherited process group. Built-in
+   handlers run in the helper process and close their listeners when the helper
+   session ends.
 
 ## 9. Failure semantics
 
 | Event | Observable result | System behavior |
 | --- | --- | --- |
-| `ssh_extension` not allowed by policy | SSH request, subsystem, or channel rejected | `operation.end` records `denied`; no container process starts |
+| Required capability not allowed by policy | SSH request, subsystem, or channel rejected | `operation.end` records `denied`; no extension handler runs |
 | Invalid entry name or symlink escape from an extension root | Request rejected | Validation rejects without executing a file |
 | Missing extension or pre-start handshake failure | Request or subsystem returns SSH request failure (`Reply(false)`, RFC 4254 §6.5); inbound channel rejected | Record failure audit; do not send `exit-status` |
 | A started subsystem extension exits abnormally | Non-zero SSH `exit-status` (RFC 4254 §6.10) | Close the corresponding `ext.stream` and record failure audit |
 | Extension returns forbidden `envOverrides` or an invalid `open_channel` | That operation is rejected (`accepted=false` or `ok=false`) | Record a security warning; keep other channels working |
 | Extension process crash or yamux disconnect | Active streams close; started subsystems return non-zero `exit-status` | Clean up extension state for the connection and record failure audit |
-| SSH connection closes | Channels close | Gateway closes the exec stream; helper sends `SIGTERM` and then `SIGKILL` to the process group (`-pgid`) |
+| SSH connection closes | Channels close | Gateway closes the exec stream; the helper closes built-in listeners; external child groups receive `SIGTERM` and then `SIGKILL` (`-pgid`) |
 
 ## 10. Acceptance scenarios
 
 1. **No extension business logic in the core.** The `kube-ssh` gateway and
    `kube-ssh-helper` core contain no X11- or Wayland-specific code, capability
    enumerations, or protocol branches. Extension roots, entry routing,
-   `ext.hello` version checks, and process-group cleanup are the only generic
-   mechanisms.
+   the built-in core registry, control-stream framing, and process-group
+   cleanup are the only generic mechanisms.
 2. **Native `ssh -X` and `kube-ssh-desktop` X11 compatibility.** With an
    `initContainer` placing a standalone `x11` binary under
    `/run/kube-ssh/extensions` (mounted read-only in the target) and
@@ -560,20 +488,24 @@ gateway and `kube-ssh-helper` enforce these non-bypassable guardrails:
    `x11-req` and `wayland@xiaoshiai.cn`. External targets are unaffected by Pod
    SAR mapping.
 5. **Security guardrails.**
-   - An extension attempt to inject `LD_PRELOAD`, `PATH`, or `SSH_AUTH_SOCK`
-     through `envOverrides` is rejected.
-   - An extension attempt to open `auth-agent@openssh.com` or
+   - An external extension attempt to inject `LD_PRELOAD`, `PATH`, or
+     `SSH_AUTH_SOCK` through `envOverrides` is rejected.
+   - An `ssh_extension` entry attempt to open `auth-agent@openssh.com` or
      `forwarded-tcpip`, or to exceed 64 concurrent streams, is rejected.
    - An extension name of `../bin/sh`, a name containing `/`, or a symlink that
      escapes the extension root is rejected.
 6. **No External Access regression.** External targets continue to pass
    unknown extensions through unchanged when `ssh_extension` is allowed.
+7. **Built-in extension flow.** SFTP, SCP, local dialing, agent forwarding,
+   and remote forwarding each authorize their own capability, run through the
+   built-in core, and preserve their prior SSH data semantics. `SSH_AUTH_SOCK`
+   injection is accepted only for an authorized `agent_forward` operation.
 
 ## 11. Design trade-offs
 
 | Alternative | Decision and rationale |
 | --- | --- |
-| Keep X11-specific code in the gateway and make only Wayland a passthrough extension | Rejected. It creates two extension shapes and protocols. One yamux four-primitive protocol removes all X11/Wayland code from the gateway while preserving native `ssh -X` compatibility. |
+| Keep X11-specific code in the gateway and make only Wayland a passthrough extension | Rejected. It creates two extension shapes and protocols. One binary channel protocol over yamux removes all X11/Wayland code from the gateway while preserving native `ssh -X` compatibility. |
 | Reuse Kubernetes `spdyrpc` as the gateway-to-extension protocol | Rejected. Kubernetes SPDY/3.1 lacks mature libraries outside Go, while `yamux` has mature Go and Rust implementations and a minimal frame format. |
 | Add a separate extension capability | Rejected. The existing `ssh_extension` capability and structured `Attributes` cover all extensions, and Pod targets map to `pods/exec` in SAR without expanding the capability enum or CRD. |
 | In-process extension interfaces, Go `.so` loading, or out-of-process gRPC extensions on the gateway | Rejected. Proxying an SSH state machine across processes is complex and Go `.so` loading is fragile. The controlled container directory plus helper PGID hosting is a simpler, language-neutral boundary. |

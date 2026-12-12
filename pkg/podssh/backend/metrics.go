@@ -9,13 +9,9 @@ import (
 )
 
 const (
-	operationExec          = "exec"
-	operationPortForward   = "port_forward"
-	operationRemoteForward = "remote_forward"
-	operationAgentForward  = "agent_forward"
-	operationExtension     = "ssh_extension"
-	operationSFTP          = "sftp"
-	operationSCP           = "scp"
+	operationExec        = "exec"
+	operationPortForward = "port_forward"
+	operationExtension   = "ssh_extension"
 )
 
 // WithMetrics records each completed backend operation; a nil recorder disables recording.
@@ -45,39 +41,11 @@ func (b *metricsBackend) PortForward(ctx context.Context, req PortForwardRequest
 	return stream, err
 }
 
-func (b *metricsBackend) RemoteForward(ctx context.Context, req RemoteForwardRequest) (RemoteForward, error) {
-	start := time.Now()
-	forward, err := b.next.RemoteForward(ctx, req)
-	b.recorder.BackendOperationFinished(operationRemoteForward, errorResult(err), time.Since(start))
-	return forward, err
-}
-
-func (b *metricsBackend) AgentForward(ctx context.Context, req AgentForwardRequest) (AgentForward, error) {
-	start := time.Now()
-	forward, err := b.next.AgentForward(ctx, req)
-	b.recorder.BackendOperationFinished(operationAgentForward, errorResult(err), time.Since(start))
-	return forward, err
-}
-
 func (b *metricsBackend) Extension(ctx context.Context, req ExtensionRequest) (ExtensionProcess, error) {
 	start := time.Now()
 	process, err := b.next.Extension(ctx, req)
 	b.recorder.BackendOperationFinished(operationExtension, errorResult(err), time.Since(start))
 	return process, err
-}
-
-func (b *metricsBackend) SFTP(ctx context.Context, req StreamRequest) (int, error) {
-	start := time.Now()
-	exitCode, err := b.next.SFTP(ctx, req)
-	b.recorder.BackendOperationFinished(operationSFTP, backendResult(exitCode, err), time.Since(start))
-	return exitCode, err
-}
-
-func (b *metricsBackend) SCP(ctx context.Context, req SCPRequest) (int, error) {
-	start := time.Now()
-	exitCode, err := b.next.SCP(ctx, req)
-	b.recorder.BackendOperationFinished(operationSCP, backendResult(exitCode, err), time.Since(start))
-	return exitCode, err
 }
 
 func backendResult(exitCode int, err error) string {
