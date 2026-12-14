@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.0] - 2026-12-14
 
 ### Added
 
@@ -116,4 +116,5 @@ see [Helm CRD guidance](https://helm.sh/docs/chart_best_practices/custom_resourc
 Go consumers must update renamed packages and changed interfaces, including
 `pkg/server` to `pkg/gateway` and the Pod SSH backend packages.
 
+[1.2.0]: https://github.com/poxiaoyun/kube-ssh/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/poxiaoyun/kube-ssh/compare/v1.0.0...v1.1.0
