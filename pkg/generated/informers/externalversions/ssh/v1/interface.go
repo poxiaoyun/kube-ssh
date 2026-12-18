@@ -26,6 +26,8 @@ import (
 type Interface interface {
 	// Accesses returns a AccessInformer.
 	Accesses() AccessInformer
+	// NodeAccesses returns a NodeAccessInformer.
+	NodeAccesses() NodeAccessInformer
 }
 
 type version struct {
@@ -42,4 +44,9 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 // Accesses returns a AccessInformer.
 func (v *version) Accesses() AccessInformer {
 	return &accessInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// NodeAccesses returns a NodeAccessInformer.
+func (v *version) NodeAccesses() NodeAccessInformer {
+	return &nodeAccessInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

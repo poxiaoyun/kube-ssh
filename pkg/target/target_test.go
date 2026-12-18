@@ -23,3 +23,16 @@ func TestTargetStringKeepsOptionOrder(t *testing.T) {
 		t.Fatalf("Option(%q) = %q, want %q", "names", got, want)
 	}
 }
+
+func TestNewNode(t *testing.T) {
+	tgt := target.NewNode("worker-1", "uid-1", "10.0.0.10")
+	if got, want := tgt.Kind, target.KindNode; got != want {
+		t.Fatalf("Kind = %q, want %q", got, want)
+	}
+	if got, want := tgt.String(), "node/nodes/worker-1"; got != want {
+		t.Fatalf("String() = %q, want %q", got, want)
+	}
+	if tgt.Node == nil || tgt.Node.Name != "worker-1" || tgt.Node.UID != "uid-1" || tgt.Node.InternalIP != "10.0.0.10" {
+		t.Fatalf("Node = %+v, want bound worker-1", tgt.Node)
+	}
+}

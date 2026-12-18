@@ -34,11 +34,17 @@ func buildGlobalSessionPolicy(opts *Options) effectiveSessionPolicy {
 }
 
 func buildAccessSessionPolicy(opts *Options, access *sshv1.Access) effectiveSessionPolicy {
+	if access == nil {
+		return buildGlobalSessionPolicy(opts)
+	}
+	return buildSessionPolicy(opts, access.Spec.Session)
+}
+
+func buildSessionPolicy(opts *Options, session *sshv1.SessionPolicy) effectiveSessionPolicy {
 	policy := buildGlobalSessionPolicy(opts)
-	if access == nil || access.Spec.Session == nil {
+	if session == nil {
 		return policy
 	}
-	session := access.Spec.Session
 	if session.DefaultShell != "" {
 		policy.DefaultShell = session.DefaultShell
 	}
@@ -109,13 +115,28 @@ func positiveDuration(duration time.Duration) time.Duration {
 	return max(duration, 0)
 }
 
-func (s *gateway) resolveSessionPolicy(ctx context.Context, targetAccess *target.Access) (effectiveSessionPolicy, error) {
-	access, err := s.sessionPolicyAccess(ctx, targetAccess)
-	if err != nil {
-		return effectiveSessionPolicy{}, err
-	}
+func (s *gateway) resolveSessionPolicy(ctx context.Context, targetAccess *target.Access, nodeAccessName string) (effectiveSessionPolicy, error) {
 	opts := s.opts
-	policy := buildAccessSessionPolicy(opts, access)
+	var policy effectiveSessionPolicy
+	switch {
+	case nodeAccessName != "":
+		if s.nodeAccessPolicy == nil {
+			return effectiveSessionPolicy{}, fmt.Errorf("node access policy is not configured")
+		}
+		na, err := s.nodeAccessPolicy.Get(ctx, nodeAccessName)
+		if err != nil {
+			return effectiveSessionPolicy{}, err
+		}
+		policy = buildSessionPolicy(opts, na.Spec.Session)
+	case targetAccess == nil:
+		policy = buildGlobalSessionPolicy(opts)
+	default:
+		access, err := s.sessionPolicyAccess(ctx, targetAccess)
+		if err != nil {
+			return effectiveSessionPolicy{}, err
+		}
+		policy = buildAccessSessionPolicy(opts, access)
+	}
 	if !stringAllowed(opts.Policy.Limits.Shells, policy.DefaultShell) {
 		return effectiveSessionPolicy{}, fmt.Errorf("shell %q exceeds global policy limits", policy.DefaultShell)
 	}

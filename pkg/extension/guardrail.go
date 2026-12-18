@@ -22,7 +22,7 @@ func ValidateEnvOverrides(overrides map[string]string, allowlist []string, allow
 		if err := validateEnvValue(key, value); err != nil {
 			return err
 		}
-		if isDeniedEnvKey(key) && !(allowSSHAuthSock && strings.EqualFold(key, sshprotocol.EnvironmentSSHAuthSock)) {
+		if isDeniedEnvKey(key) && (!allowSSHAuthSock || !strings.EqualFold(key, sshprotocol.EnvironmentSSHAuthSock)) {
 			return fmt.Errorf("extension environment override %q is forbidden", key)
 		}
 		if len(allowlist) > 0 && !envAllowlistMatches(allowlist, key) {

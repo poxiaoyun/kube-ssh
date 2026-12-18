@@ -198,6 +198,9 @@ func Locate(ctx context.Context, store AccessGetter, sshUser string) (target.Acc
 // Invalid structural forms (no dot, empty namespace or remainder, an empty or
 // repeated tilde, empty dot-separated segments) return false.
 func ParseUserLocator(sshUser string) (UserLocator, bool) {
+	if strings.Contains(sshUser, "+") {
+		return UserLocator{}, false
+	}
 	namespace, remainder, ok := strings.Cut(sshUser, ".")
 	if !ok || !validNamePath(namespace) || !validNamePath(remainder) {
 		return UserLocator{}, false

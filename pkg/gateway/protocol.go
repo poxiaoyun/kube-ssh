@@ -35,6 +35,25 @@ func (s *gateway) selectConnectionProtocol(ctx *connectionState, tgt *target.Tar
 				GracePeriod:         s.opts.Extension.GracePeriod,
 			},
 		), nil
+	case target.KindNode:
+		if s.nodeBackend == nil {
+			return nil, fmt.Errorf("node SSH backend is not configured")
+		}
+		return podssh.NewProtocol(
+			ctx,
+			tgt,
+			s.nodeBackend,
+			s.connectionBeginOperation(ctx),
+			s.metrics,
+			policy.DefaultShell,
+			policy.envAllowed,
+			podssh.ExtensionOptions{
+				Disabled:            true,
+				MaxOutboundStreams:  s.opts.Extension.MaxOutboundStreams,
+				ListenerStopTimeout: s.opts.Extension.ListenerStopTimeout,
+				GracePeriod:         s.opts.Extension.GracePeriod,
+			},
+		), nil
 	case target.KindExternalSSH:
 		if s.sshProxy == nil {
 			return nil, fmt.Errorf("upstream SSH connector is not configured")
@@ -66,8 +85,8 @@ func (s *gateway) beginConnectionOperation(ctx *connectionState, operation sshpr
 	reason, allowed := s.authorizeOperation(sc, spec)
 	complete := func(exitCode int, err error) {
 		if !allowed {
-			// Pod shell, exec, SCP, and SFTP report denial as SSH exit status 1.
-			if spec.reportsExitStatus && sc.target.Kind == target.KindPod {
+			// Pod and Node shell, exec, SCP, and SFTP report denial as SSH exit status 1.
+			if spec.reportsExitStatus && (sc.target.Kind == target.KindPod || sc.target.Kind == target.KindNode) {
 				sc.audit.Fields["exit_code"] = "1"
 			}
 			finish(metrics.ResultDenied)

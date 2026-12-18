@@ -62,6 +62,6 @@ func (s *YamuxStream) CloseWrite() error {
 // An in-flight transport write remains bounded by the session's write timeout.
 func (s *YamuxStream) Close() error {
 	s.closed.Store(true)
-	_ = s.Stream.SetDeadline(time.Now())
+	_ = s.SetDeadline(time.Now())
 	return s.CloseWrite()
 }

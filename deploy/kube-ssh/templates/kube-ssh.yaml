@@ -148,7 +148,11 @@ spec:
             {{- end }}
             - name: MANAGED_TRANSPORT
               value: {{ .Values.kubeSsh.managed.transport | quote }}
-            {{- if eq .Values.kubeSsh.managed.transport "cri" }}
+            {{- if .Values.kubeSsh.nodeSSH.enabled }}
+            - name: NODE_SSH_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if include "kube-ssh.nodeEnabled" . }}
             - name: NODE_SERVER_NAME
               value: {{ include "kube-ssh.nodeServerName" . | quote }}
             - name: NODE_CA_FILE
@@ -182,14 +186,14 @@ spec:
                 name: {{ . | quote }}
             {{- end }}
           {{- end }}
-          {{- if or $hostKeyEnabled (eq .Values.kubeSsh.managed.transport "cri") .Values.kubeSsh.extraVolumeMounts }}
+          {{- if or $hostKeyEnabled (include "kube-ssh.nodeEnabled" .) .Values.kubeSsh.extraVolumeMounts }}
           volumeMounts:
             {{- if $hostKeyEnabled }}
             - name: host-key
               mountPath: {{ .Values.kubeSsh.hostKey.mountPath | quote }}
               readOnly: true
             {{- end }}
-            {{- if eq .Values.kubeSsh.managed.transport "cri" }}
+            {{- if include "kube-ssh.nodeEnabled" . }}
             - name: node-tls
               mountPath: {{ .Values.kubeSsh.node.tls.mountPath }}
               readOnly: true
@@ -210,7 +214,7 @@ spec:
         {{- with .Values.kubeSsh.sidecars }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- if or $hostKeyEnabled (eq .Values.kubeSsh.managed.transport "cri") .Values.kubeSsh.extraVolumes }}
+      {{- if or $hostKeyEnabled (include "kube-ssh.nodeEnabled" .) .Values.kubeSsh.extraVolumes }}
       volumes:
         {{- if $hostKeyEnabled }}
         - name: host-key
@@ -218,7 +222,7 @@ spec:
             secretName: {{ include "kube-ssh.hostKeySecretName" . }}
             defaultMode: 0600
         {{- end }}
-        {{- if eq .Values.kubeSsh.managed.transport "cri" }}
+        {{- if include "kube-ssh.nodeEnabled" . }}
         - name: node-tls
           secret:
             secretName: {{ include "kube-ssh.nodeTLSSecretName" . }}

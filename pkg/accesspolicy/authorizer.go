@@ -8,6 +8,7 @@ import (
 
 	sshv1 "xiaoshiai.cn/kube-ssh/apis/ssh/v1"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
+	"xiaoshiai.cn/kube-ssh/pkg/target"
 	"xiaoshiai.cn/kube-ssh/pkg/wildcard"
 )
 
@@ -16,10 +17,15 @@ type Authorizer struct {
 	defaults CapabilityDefaults
 }
 
+// CapabilityDefaults supplies fallback capability rules when an Access or
+// NodeAccess credential omits them.
 type CapabilityDefaults struct {
-	Allow                    []sshv1.Capability
+	// Allow lists the default allowed capabilities when a credential omits Allow.
+	Allow []sshv1.Capability
+	// LocalForwardDestinations lists default host:port patterns for local forwarding.
 	LocalForwardDestinations []string
-	RemoteForwardBinds       []string
+	// RemoteForwardBinds lists default host:port patterns for remote forwarding.
+	RemoteForwardBinds []string
 }
 
 // AuthorizerOptions configures Access operation authorization.
@@ -32,6 +38,9 @@ func NewAuthorizer(store AccessGetter, options AuthorizerOptions) *Authorizer {
 }
 
 func (a *Authorizer) Authorize(ctx context.Context, req authz.Request) (authz.Decision, string, error) {
+	if resourceName(req.Attributes.Resources, "targets") == target.KindNode {
+		return authz.DecisionNoOpinion, "", nil
+	}
 	if req.Access == nil || req.Access.Namespace == "" || req.Access.Name == "" {
 		return authz.DecisionDeny, "target access is required", nil
 	}
@@ -58,7 +67,7 @@ func (a *Authorizer) Authorize(ctx context.Context, req authz.Request) (authz.De
 	if container != "" && !containerAllowed(credential.Containers, container) {
 		return authz.DecisionDeny, "container not allowed", nil
 	}
-	if allowed, reason := capabilityAllowed(credential.Capabilities, a.defaults, req.Attributes); !allowed {
+	if allowed, reason := EvaluateCapability(credential.Capabilities, a.defaults, req.Attributes); !allowed {
 		return authz.DecisionDeny, reason, nil
 	}
 	return authz.DecisionAllow, "", nil
@@ -73,7 +82,9 @@ func findCredential(access *sshv1.Access, username string) *sshv1.AccessCredenti
 	return nil
 }
 
-func capabilityAllowed(policy sshv1.CapabilityPolicy, defaults CapabilityDefaults, attrs authz.Attributes) (bool, string) {
+// EvaluateCapability checks whether attrs satisfies policy, falling back to
+// defaults when policy omits a field.
+func EvaluateCapability(policy sshv1.CapabilityPolicy, defaults CapabilityDefaults, attrs authz.Attributes) (bool, string) {
 	capability := sshv1.Capability(attrs.Action)
 	allowedCapabilities := policy.Allow
 	if len(allowedCapabilities) == 0 {

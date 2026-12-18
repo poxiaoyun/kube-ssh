@@ -18,7 +18,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
 )
 
 func TestPodBuiltinHelpers(t *testing.T) {
@@ -170,7 +170,7 @@ func testPodRawSFTP(t *testing.T, b backend.Backend) {
 
 type sshChannelInput struct{ ssh.Channel }
 
-func (s sshChannelInput) Close() error { return s.Channel.CloseWrite() }
+func (s sshChannelInput) Close() error { return s.CloseWrite() }
 
 func testPodRawDial(t *testing.T, b backend.Backend) {
 	listener, err := net.Listen("tcp", "127.0.0.2:0")

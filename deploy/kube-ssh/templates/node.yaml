@@ -1,4 +1,7 @@
-{{- if include "kube-ssh.nodeEnabled" . }}
+{{- if include "kube-ssh.nodeDaemonSetEnabled" . }}
+{{- $criEnabled := include "kube-ssh.nodeCRIEnabled" . }}
+{{- $hostEnabled := include "kube-ssh.nodeHostEnabled" . }}
+{{- $hostHelperDir := default "/var/lib/kube-ssh/helper" .Values.kubeSsh.node.host.helperDir }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -30,6 +33,9 @@ spec:
       serviceAccountName: {{ include "kube-ssh.nodeServiceAccountName" . }}
       automountServiceAccountToken: false
       hostNetwork: true
+      {{- if $hostEnabled }}
+      hostPID: true
+      {{- end }}
       dnsPolicy: ClusterFirstWithHostNet
       terminationGracePeriodSeconds: 35
       {{- $imagePullSecrets := include "kube-ssh.imagePullSecrets" . }}
@@ -46,9 +52,23 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
+            - name: ENABLE_CRI
+              value: {{ if $criEnabled }}"true"{{ else }}"false"{{ end }}
+            - name: ENABLE_HOST
+              value: {{ if $hostEnabled }}"true"{{ else }}"false"{{ end }}
+            {{- if $hostEnabled }}
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: HOST_HELPER_DIR
+              value: {{ $hostHelperDir | quote }}
+            {{- end }}
+            {{- if $criEnabled }}
             {{- with .Values.kubeSsh.node.runtimeEndpoints }}
             - name: RUNTIME_ENDPOINT
               value: {{ join " " . | quote }}
+            {{- end }}
             {{- end }}
             - name: TLS_CERT_FILE
               value: {{ printf "%s/tls.crt" .Values.kubeSsh.node.tls.mountPath | quote }}
@@ -86,19 +106,31 @@ spec:
               port: management
             periodSeconds: 10
           securityContext:
+            {{- if $hostEnabled }}
+            privileged: true
+            readOnlyRootFilesystem: true
+            runAsUser: 0
+            {{- else }}
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             runAsUser: 0
             capabilities:
               drop: [ALL]
+            {{- end }}
           {{- with .Values.kubeSsh.node.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           volumeMounts:
+            {{- if $criEnabled }}
             - name: runtime-sockets
               mountPath: /run
               readOnly: true
+            {{- end }}
+            {{- if $hostEnabled }}
+            - name: host-helper
+              mountPath: {{ $hostHelperDir | quote }}
+            {{- end }}
             - name: node-tls
               mountPath: {{ .Values.kubeSsh.node.tls.mountPath }}
               readOnly: true
@@ -106,10 +138,18 @@ spec:
               mountPath: /etc/kube-ssh/node-auth
               readOnly: true
       volumes:
+        {{- if $criEnabled }}
         - name: runtime-sockets
           hostPath:
             path: /run
             type: Directory
+        {{- end }}
+        {{- if $hostEnabled }}
+        - name: host-helper
+          hostPath:
+            path: {{ $hostHelperDir | quote }}
+            type: DirectoryOrCreate
+        {{- end }}
         - name: node-tls
           secret:
             secretName: {{ include "kube-ssh.nodeTLSSecretName" . }}

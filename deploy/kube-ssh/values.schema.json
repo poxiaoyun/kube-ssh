@@ -48,10 +48,43 @@
             }
           }
         },
+        "nodeSSH": {
+          "type": "object",
+          "title": "Node SSH",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Enable Node SSH",
+              "description": "Enables SSH access to Kubernetes Nodes through node+<nodeName> or node+<nodeAccess>~<nodeName>."
+            }
+          }
+        },
         "node": {
           "type": "object",
-          "title": "Node-local CRI data plane",
+          "title": "Node-local data plane",
           "properties": {
+            "serverName": {
+              "type": "string",
+              "title": "Node server name",
+              "description": "TLS ServerName verified by the gateway when connecting to kube-ssh-node. Defaults to <fullname>-node.<namespace>.svc."
+            },
+            "host": {
+              "type": "object",
+              "title": "Node host SSH mode",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "title": "Enable host mode",
+                  "description": "Enables privileged host-namespace execution on kube-ssh-node."
+                },
+                "helperDir": {
+                  "type": "string",
+                  "minLength": 1,
+                  "title": "Host helper directory",
+                  "description": "Dedicated writable hostPath directory for staging kube-ssh-helper."
+                }
+              }
+            },
             "runtimeEndpoints": {
               "type": "array",
               "title": "CRI runtime endpoints",
@@ -74,18 +107,26 @@
               "properties": {
                 "mode": {
                   "type": "string",
+                  "title": "Authentication mode",
+                  "description": "Selects how the gateway authenticates to kube-ssh-node.",
                   "enum": ["kubernetes", "signed"]
                 },
                 "signed": {
                   "type": "object",
+                  "title": "Signed request authentication",
                   "properties": {
-                    "existingSecret": {"type": "string"}
+                    "existingSecret": {
+                      "type": "string",
+                      "title": "Existing signing key Secret",
+                      "description": "Secret containing private.pem for the gateway and public.pem for nodes."
+                    }
                   }
                 }
               }
             },
             "tls": {
               "type": "object",
+              "title": "Node TLS",
               "properties": {
                 "existingSecret": {
                   "type": "string",

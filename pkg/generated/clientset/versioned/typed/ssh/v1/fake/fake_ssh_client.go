@@ -32,6 +32,10 @@ func (c *FakeSshV1) Accesses(namespace string) v1.AccessInterface {
 	return newFakeAccesses(c, namespace)
 }
 
+func (c *FakeSshV1) NodeAccesses() v1.NodeAccessInterface {
+	return newFakeNodeAccesses(c)
+}
+
 // RESTClient returns a RESTClient that is used to communicate
 // with API server by this client implementation.
 func (c *FakeSshV1) RESTClient() rest.Interface {

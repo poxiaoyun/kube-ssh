@@ -20,7 +20,7 @@ func Resource(resource string) schema.GroupResource {
 }
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(SchemeGroupVersion, &Access{}, &AccessList{})
+	scheme.AddKnownTypes(SchemeGroupVersion, &Access{}, &AccessList{}, &NodeAccess{}, &NodeAccessList{})
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil
 }

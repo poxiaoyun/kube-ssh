@@ -28,6 +28,8 @@ func auditTarget(tgt *target.Target) *audit.Target {
 		result.Namespace = tgt.Pod.Namespace
 		result.Name = tgt.Pod.Pod
 		result.Container = tgt.Pod.Container
+	case tgt.Node != nil:
+		result.Name = tgt.Node.Name
 	case tgt.External != nil:
 		if tgt.Access != nil {
 			result.Namespace = tgt.Access.Namespace
@@ -41,6 +43,18 @@ func auditTarget(tgt *target.Target) *audit.Target {
 		result.Endpoint = tgt.Option("endpoints")
 	}
 	return result
+}
+
+func auditTargetAccess(info authn.AuthenticateInfo, access *target.Access, nodeAccess string) *audit.AccessBinding {
+	if nodeAccess != "" {
+		binding := &audit.AccessBinding{Name: nodeAccess}
+		if info.AccessCredential != "" {
+			binding.CredentialUsername = info.AccessCredential
+			binding.CredentialType = credentialType(info.Method)
+		}
+		return binding
+	}
+	return auditAccess(info, access)
 }
 
 func auditAccess(info authn.AuthenticateInfo, access *target.Access) *audit.AccessBinding {
@@ -58,9 +72,9 @@ func auditAccess(info authn.AuthenticateInfo, access *target.Access) *audit.Acce
 // credentialType reports the credential kind behind an authentication method.
 func credentialType(method authn.Method) string {
 	switch method {
-	case authn.MethodAccessPassword:
+	case authn.MethodAccessPassword, authn.MethodNodeAccessPassword:
 		return "password"
-	case authn.MethodAccessPublicKey:
+	case authn.MethodAccessPublicKey, authn.MethodNodeAccessPublicKey:
 		return "publickey"
 	default:
 		return string(method)

@@ -11,9 +11,9 @@ import (
 	"github.com/hashicorp/yamux"
 	"golang.org/x/crypto/ssh"
 	wire "xiaoshiai.cn/kube-ssh/extension-protocol"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 )
 
 type reverseChannel struct {

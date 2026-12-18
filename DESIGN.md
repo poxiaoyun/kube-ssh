@@ -1228,10 +1228,12 @@ layer. Packages are organized by semantic layer:
 | `podssh` / `sshproxy` | The two complete connection protocol adapters; the former terminates the protocol and executes Pod operations, the latter proxies a complete upstream SSH connection |
 | `extension` | Gateway-side extension manager, extension root resolution, and security guardrails |
 | `extension-protocol` | Stream-mode negotiation, bounded prefixes, and stdio/yamux adapters shared with external entries |
-| `podssh/backend` | Pod execution seam for commands, Pod port forwarding, and helper extension process startup; the transport hides the concrete path |
-| `podssh/backend/apiserver` | Executes operations through Kubernetes API Server `pods/exec` and `pods/portforward` and owns gateway-side helper injection |
-| `podssh/backend/cri` | Gateway-to-node data plane TLS/SPDY transport and OIDC or signature authentication; `podssh/backend/cri/node` executes against CRI v1 |
-| `podssh/backend/helper` | In-container helper commands and external process hosting |
+| `backend` | Execution seam for Pod and Node commands, port forwarding, and helper operations; each transport hides its concrete path |
+| `backend/apiserver` | Executes Pod operations through Kubernetes API Server `pods/exec` and `pods/portforward` and owns gateway-side helper injection |
+| `backend/cri` | Executes Pod operations through the node-local CRI data plane via `pkg/node/client` |
+| `backend/nodehost` | Executes Node host-namespace operations through `kube-ssh-node` via `pkg/node/client` |
+| `backend/helper` | Target helper commands, manifest verification, and external process hosting |
+| `node` | Standalone `kube-ssh-node` daemon (`cri-streaming` SPDY, `coreos/go-oidc/v3` or Ed25519 auth, CRI v1 and host `nsenter` execution); `node/client`, `node/target`, and `node/access` are gateway-facing subpackages |
 | `podtarget` | Kubernetes Pod target representation, resolution, container selection, and Pod instance binding |
 | `accesspolicy` | Access CRD authentication, target and endpoint selection, authorization, status, and informer runtime |
 | `ioproxy` | Bidirectional stream copy, half-close, context shutdown, terminal result, and traffic observation |
@@ -1241,10 +1243,10 @@ layer. Packages are organized by semantic layer:
 Dependencies point from the gateway composition layer to these interfaces and
 adapters. `target` does not depend on authentication implementations, and
 authentication produces identity only. `podssh` depends
-only on `podssh/backend` interfaces. `sshproxy` owns the upstream SSH connector.
+only on `backend` interfaces. `sshproxy` owns the upstream SSH connector.
 Each connection protocol adapter stays independent of concrete `gateway` types.
-`podssh/backend` is part of the Pod SSH branch and remains an independent Go
-package. The backend and its transports do not depend on the `podssh` SSH
+`backend` is an independent top-level execution package shared across Pod and
+Node targets. The backend and its transports do not depend on the `podssh` SSH
 protocol implementation. SSH Proxy connects to an endpoint that already runs
 `sshd`; Pod or cluster location does not change this responsibility.
 
@@ -1271,13 +1273,13 @@ podssh -> backend.Backend
              `-- CRI -> kube-ssh-node -> CRI v1
 ```
 
-`podssh/backend` is the sole semantic owner of the helper, SFTP/SCP,
-non-loopback dialing, remote forwarding, and agent forwarding. The two transport
-adapters only execute container commands, perform Pod port forwarding, and
-prepare the helper on their own path; they do not duplicate Pod SSH operation
-semantics. Compile-time dependencies point at the seam: the `apiserver` and
-`cri` adapters implement `backend.Backend`, and `gateway`, as the composition
-root, selects and injects one of them.
+`backend` is the sole semantic owner of the helper, SFTP/SCP,
+non-loopback dialing, remote forwarding, and agent forwarding. The transport
+adapters only execute commands, perform port forwarding, and prepare the helper
+on their own path; they do not duplicate SSH operation semantics. Compile-time
+dependencies point at the seam: the `apiserver`, `cri`, and `nodehost` adapters
+implement `backend.Backend`, and `gateway`, as the composition root, selects
+and injects them.
 
 Current top-level directories:
 

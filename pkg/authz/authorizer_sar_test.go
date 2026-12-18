@@ -45,7 +45,7 @@ func TestKubernetesSARAuthorizerMapsCapabilities(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewSimpleClientset()
 			var got *authorizationv1.SubjectAccessReview
-			client.Fake.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			client.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
 				create := action.(k8stesting.CreateAction)
 				got = create.GetObject().(*authorizationv1.SubjectAccessReview)
 				return true, &authorizationv1.SubjectAccessReview{
@@ -125,7 +125,7 @@ func TestKubernetesSARAuthorizerNoOpinionForUnknownCapability(t *testing.T) {
 
 func TestKubernetesSARAuthorizerDenyReason(t *testing.T) {
 	client := fake.NewSimpleClientset()
-	client.Fake.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+	client.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		return true, &authorizationv1.SubjectAccessReview{
 			Status: authorizationv1.SubjectAccessReviewStatus{
 				Denied: true,
@@ -150,7 +150,7 @@ func TestKubernetesSARAuthorizerDenyReason(t *testing.T) {
 func TestKubernetesSARAuthorizerReturnsCreateError(t *testing.T) {
 	wantErr := errors.New("apiserver unavailable")
 	client := fake.NewSimpleClientset()
-	client.Fake.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+	client.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, wantErr
 	})
 
@@ -194,4 +194,57 @@ func kubeSARAttrs(capability Capability, extra map[string][]string) Attributes {
 
 func kubeSARRequest(user authn.UserInfo, attrs Attributes) Request {
 	return Request{User: user, Attributes: attrs}
+}
+
+func TestKubernetesSARAuthorizerNodeTarget(t *testing.T) {
+	var captured *authorizationv1.SubjectAccessReview
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
+		captured = review.DeepCopy()
+		review.Status.Allowed = true
+		return true, review, nil
+	})
+	decision, reason, err := NewKubernetesSARAuthorizer(client).
+		Authorize(context.Background(), Request{
+			User: testSARUser(),
+			Attributes: Attributes{
+				Action: string(CapabilityShell),
+				Resources: []AttributeResource{
+					{Resource: "targets", Name: "node"},
+					{Resource: "nodes", Name: "worker-1"},
+				},
+			},
+		})
+	if err != nil {
+		t.Fatalf("Authorize() error = %v", err)
+	}
+	if decision != DecisionAllow || reason != "" {
+		t.Fatalf("decision = %q (%q), want Allow", decision, reason)
+	}
+	if captured == nil || captured.Spec.ResourceAttributes == nil {
+		t.Fatal("SAR request was not captured")
+	}
+	attrs := captured.Spec.ResourceAttributes
+	if attrs.Namespace != "" || attrs.Resource != "nodes" || attrs.Subresource != "ssh" || attrs.Name != "worker-1" || attrs.Verb != "create" {
+		t.Fatalf("SAR resource attrs = %#v", attrs)
+	}
+}
+
+func TestAllowAllDeniesNodeTarget(t *testing.T) {
+	decision, _, err := (AllowAll{}).Authorize(context.Background(), Request{
+		Attributes: Attributes{
+			Action: string(CapabilityShell),
+			Resources: []AttributeResource{
+				{Resource: "targets", Name: "node"},
+				{Resource: "nodes", Name: "worker-1"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Authorize() error = %v", err)
+	}
+	if decision != DecisionDeny {
+		t.Fatalf("AllowAll decision for node target = %q, want Deny", decision)
+	}
 }

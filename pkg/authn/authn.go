@@ -39,6 +39,10 @@ const (
 	MethodAccessPassword Method = "access-password"
 	// MethodAccessPublicKey is a public key credential from an Access.
 	MethodAccessPublicKey Method = "access-publickey"
+	// MethodNodeAccessPassword is a password credential from a NodeAccess.
+	MethodNodeAccessPassword Method = "nodeaccess-password"
+	// MethodNodeAccessPublicKey is a public key credential from a NodeAccess.
+	MethodNodeAccessPublicKey Method = "nodeaccess-publickey"
 	// MethodAnonymous is the fallback identity for unauthenticated clients.
 	MethodAnonymous Method = "anonymous"
 )

@@ -76,10 +76,13 @@ type Attributes struct {
 type Request struct {
 	User   authn.UserInfo
 	Method authn.Method
-	// Access is the Access that owns the resolved target.
+	// Access is the namespaced Access that owns the resolved target.
 	Access *target.Access
-	// AccessCredential names the Access credential entry that verified the
-	// identity, empty for other identity sources.
+	// NodeAccess is the cluster-scoped NodeAccess that owns the resolved Node
+	// target, empty for direct Node SSH or non-Node targets.
+	NodeAccess string
+	// AccessCredential names the Access or NodeAccess credential entry that
+	// verified the identity, empty for other identity sources.
 	AccessCredential string
 	Attributes       Attributes
 }

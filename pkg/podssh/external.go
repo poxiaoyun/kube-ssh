@@ -10,10 +10,10 @@ import (
 	"github.com/hashicorp/yamux"
 	"golang.org/x/crypto/ssh"
 	wire "xiaoshiai.cn/kube-ssh/extension-protocol"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/extension"
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 
@@ -102,6 +102,9 @@ func externalSetup(stream ioproxy.HalfCloser, payload []byte) ([]byte, error) {
 // carries the subsystem; in yamux mode the first stream carries it and further
 // extension-opened streams carry reverse channels.
 func (p *Protocol) runSubsystem(s *serverSession, operation sshprotocol.Operation) (int, error) {
+	if p.extensionOptions.Disabled {
+		return 1, fmt.Errorf("unsupported subsystem %q", operation.Subsystem)
+	}
 	session, _, err := p.openExtension(externalEntry{kind: extension.KindSubsystems, name: operation.Subsystem}, nil)
 	if err != nil {
 		return 0, err

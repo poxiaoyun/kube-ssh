@@ -12,9 +12,9 @@ import (
 	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
@@ -74,6 +74,10 @@ func TestProtocolExecutesPodSession(t *testing.T) {
 }
 
 func startPodSSHServer(t *testing.T, executor backend.Backend, begin sshprotocol.BeginOperationFunc) string {
+	return startPodSSHServerWithExtensions(t, executor, begin, podssh.ExtensionOptions{})
+}
+
+func startPodSSHServerWithExtensions(t *testing.T, executor backend.Backend, begin sshprotocol.BeginOperationFunc, extOpts podssh.ExtensionOptions) string {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -118,7 +122,7 @@ func startPodSSHServer(t *testing.T, executor backend.Backend, begin sshprotocol
 					return
 				}
 				defer conn.Close()
-				protocol := podssh.NewProtocol(ctx, &target.Target{Kind: target.KindPod, Options: []target.Option{{Key: "namespaces", Value: "default"}, {Key: "pods", Value: "notebook"}}}, executor, begin, metrics.NopRecorder{}, "/bin/sh", func(key string) bool { return key == "LANG" }, podssh.ExtensionOptions{})
+				protocol := podssh.NewProtocol(ctx, &target.Target{Kind: target.KindPod, Options: []target.Option{{Key: "namespaces", Value: "default"}, {Key: "pods", Value: "notebook"}}}, executor, begin, metrics.NopRecorder{}, "/bin/sh", func(key string) bool { return key == "LANG" }, extOpts)
 				defer protocol.Close()
 				handlers.Go(func() {
 					for request := range requests {

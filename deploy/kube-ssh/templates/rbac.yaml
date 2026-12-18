@@ -45,6 +45,16 @@ rules:
       - create
       - get
   {{- end }}
+  {{- if .Values.kubeSsh.nodeSSH.enabled }}
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  {{- end }}
   - apiGroups:
       - ""
     resources:
@@ -69,6 +79,24 @@ rules:
       - get
       - update
       - patch
+  {{- if .Values.kubeSsh.nodeSSH.enabled }}
+  - apiGroups:
+      - ssh.xiaoshiai.cn
+    resources:
+      - nodeaccesses
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ssh.xiaoshiai.cn
+    resources:
+      - nodeaccesses/status
+    verbs:
+      - get
+      - update
+      - patch
+  {{- end }}
   - apiGroups:
       - authorization.k8s.io
     resources:
@@ -97,7 +125,7 @@ subjects:
     namespace: {{ .Release.Namespace | quote }}
 {{- end }}
 
-{{- if and (include "kube-ssh.nodeEnabled" .) .Values.kubeSsh.node.serviceAccount.create }}
+{{- if and (include "kube-ssh.nodeDaemonSetEnabled" .) .Values.kubeSsh.node.serviceAccount.create }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -108,7 +136,7 @@ metadata:
     {{- include "kube-ssh.labels" . | nindent 4 }}
     app.kubernetes.io/component: node
 {{- end }}
-{{- if and (include "kube-ssh.nodeEnabled" .) .Values.kubeSsh.rbac.create }}
+{{- if and (include "kube-ssh.nodeDaemonSetEnabled" .) .Values.kubeSsh.rbac.create }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

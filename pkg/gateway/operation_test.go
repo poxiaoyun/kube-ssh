@@ -15,8 +15,8 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
@@ -233,7 +233,7 @@ func TestResolveSessionPolicyAppliesAccessPolicy(t *testing.T) {
 		opts:         opts,
 		accessPolicy: fakeAccessPolicyGetter{access: access},
 	}
-	policy, err := s.resolveSessionPolicy(ctx, &target.Access{Namespace: "default", Name: "notebook"})
+	policy, err := s.resolveSessionPolicy(ctx, &target.Access{Namespace: "default", Name: "notebook"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestResolveSessionPolicyUsesSSHUserAccess(t *testing.T) {
 		accessPolicy: fakeAccessPolicyGetter{access: access},
 	}
 
-	policy, err := s.resolveSessionPolicy(ctx, &target.Access{Namespace: "default", Name: "nginx"})
+	policy, err := s.resolveSessionPolicy(ctx, &target.Access{Namespace: "default", Name: "nginx"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

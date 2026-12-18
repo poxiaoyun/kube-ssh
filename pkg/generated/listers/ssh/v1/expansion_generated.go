@@ -25,3 +25,7 @@ type AccessListerExpansion any
 // AccessNamespaceListerExpansion allows custom methods to be added to
 // AccessNamespaceLister.
 type AccessNamespaceListerExpansion any
+
+// NodeAccessListerExpansion allows custom methods to be added to
+// NodeAccessLister.
+type NodeAccessListerExpansion any

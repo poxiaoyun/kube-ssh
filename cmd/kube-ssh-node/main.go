@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"xiaoshiai.cn/kube-ssh/pkg/flagenv"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri/node"
+	"xiaoshiai.cn/kube-ssh/pkg/node"
+	nodeclient "xiaoshiai.cn/kube-ssh/pkg/node/client"
 	"xiaoshiai.cn/kube-ssh/pkg/version"
 )
 
@@ -25,12 +25,16 @@ func main() {
 }
 
 func newCommand() *cobra.Command {
+	enableCRI := true
 	options := node.Options{
-		ListenAddress:     fmt.Sprintf(":%d", cri.DefaultNodeStreamPort),
-		ManagementAddress: fmt.Sprintf(":%d", cri.DefaultNodeMetricsPort),
+		ListenAddress:     fmt.Sprintf(":%d", nodeclient.DefaultNodeStreamPort),
+		ManagementAddress: fmt.Sprintf(":%d", nodeclient.DefaultNodeMetricsPort),
+		EnableCRI:         &enableCRI,
+		HostHelperDir:     node.DefaultHostHelperDir,
+		HostGracePeriod:   node.DefaultHostGracePeriod,
 		HelperPath:        "/usr/local/bin/kube-ssh-helper",
 		HelperRemoteDir:   "/tmp",
-		Auth:              cri.AuthOptions{OIDC: cri.OIDCAuthOptions{Audience: cri.DefaultOIDCAudience}},
+		Auth:              nodeclient.AuthOptions{OIDC: nodeclient.OIDCAuthOptions{Audience: nodeclient.DefaultOIDCAudience}},
 		ShutdownTimeout:   30 * time.Second,
 		RuntimeTimeout:    10 * time.Second,
 	}
@@ -54,6 +58,11 @@ func newCommand() *cobra.Command {
 	f := command.Flags()
 	f.StringVar(&options.ListenAddress, "listen-address", options.ListenAddress, "mTLS streaming listen address")
 	f.StringVar(&options.ManagementAddress, "management-listen-address", options.ManagementAddress, "health and metrics listen address")
+	f.BoolVar(&enableCRI, "enable-cri", enableCRI, "enable Pod CRI streaming routes")
+	f.BoolVar(&options.EnableHost, "enable-host", options.EnableHost, "enable Node host SSH routes")
+	f.StringVar(&options.NodeName, "node-name", options.NodeName, "Kubernetes Node name for host SSH route verification")
+	f.StringVar(&options.HostHelperDir, "host-helper-dir", options.HostHelperDir, "host directory for staging kube-ssh-helper")
+	f.DurationVar(&options.HostGracePeriod, "host-grace-period", options.HostGracePeriod, "time between SIGTERM and SIGKILL for cancelled host process groups")
 	f.StringArrayVar(&options.RuntimeEndpoints, "runtime-endpoint", options.RuntimeEndpoints, "candidate CRI v1 runtime endpoint; repeatable, checked in order")
 	f.StringVar(&options.HelperPath, "helper-path", options.HelperPath, "node-local helper binary")
 	f.StringVar(&options.HelperRemoteDir, "helper-remote-dir", options.HelperRemoteDir, "target-container helper directory")

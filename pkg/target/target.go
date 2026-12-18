@@ -9,6 +9,8 @@ import (
 const (
 	// KindPod identifies a Kubernetes Pod/container destination.
 	KindPod = "kube"
+	// KindNode identifies a Kubernetes Node host destination.
+	KindNode = "node"
 	// KindExternalSSH identifies an upstream SSH server destination.
 	KindExternalSSH = "ssh"
 )
@@ -26,6 +28,8 @@ type Target struct {
 	Access *Access
 	// Pod is the bound Pod instance for KindPod.
 	Pod *PodBinding
+	// Node is the bound Node instance for KindNode.
+	Node *NodeBinding
 	// External is the bound external SSH endpoint for KindExternalSSH.
 	External *ExternalBinding
 }
@@ -46,12 +50,50 @@ type PodBinding struct {
 	HostIP    string
 }
 
+// NodeBinding identifies one Kubernetes Node instance captured by a resolver.
+type NodeBinding struct {
+	// Name is the Kubernetes Node object name.
+	Name string
+	// UID is the Kubernetes Node object UID bound at target resolution.
+	UID string
+	// InternalIP is the Node InternalIP address bound at target resolution.
+	InternalIP string
+	// NodeAccess is the cluster-scoped NodeAccess policy name when selected via
+	// node+<nodeAccess>~<nodeName>, empty for direct node+<nodeName>.
+	NodeAccess string
+}
+
 // ExternalBinding identifies one external Access endpoint captured by access
 // policy.
 type ExternalBinding struct {
 	Endpoint   string
 	AccessUID  string
 	Generation int64
+}
+
+// NewNode builds a Node host target bound to one Kubernetes Node instance.
+func NewNode(name, uid, internalIP string) *Target {
+	return NewNodeWithAccess(name, uid, internalIP, "")
+}
+
+// NewNodeWithAccess builds a Node host target bound to one Kubernetes Node
+// instance and an optional cluster-scoped NodeAccess policy name.
+func NewNodeWithAccess(name, uid, internalIP, nodeAccess string) *Target {
+	options := make([]Option, 0, 2)
+	if nodeAccess != "" {
+		options = append(options, Option{Key: "nodeaccesses", Value: nodeAccess})
+	}
+	options = append(options, Option{Key: "nodes", Value: name})
+	return &Target{
+		Kind:    KindNode,
+		Options: options,
+		Node: &NodeBinding{
+			Name:       name,
+			UID:        uid,
+			InternalIP: internalIP,
+			NodeAccess: nodeAccess,
+		},
+	}
 }
 
 // NewExternal builds an external SSH target bound to one Access endpoint.

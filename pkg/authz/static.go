@@ -5,11 +5,15 @@ import (
 	"slices"
 )
 
-// AllowAll is an Authorizer that permits every request.
-// Use only in development and testing.
+// AllowAll is an Authorizer that permits non-Node requests.
+// Use only in development and testing. Node targets always require an explicit
+// authorization decision and are never granted by AllowAll.
 type AllowAll struct{}
 
-func (AllowAll) Authorize(_ context.Context, _ Request) (Decision, string, error) {
+func (AllowAll) Authorize(_ context.Context, req Request) (Decision, string, error) {
+	if resourceValue(req.Attributes.Resources, "targets") == nodeTargetKind {
+		return DecisionDeny, "node targets require an explicit authorizer", nil
+	}
 	return DecisionAllow, "", nil
 }
 

@@ -12,8 +12,8 @@ import (
 
 	"github.com/anmitsu/go-shlex"
 	cryptossh "golang.org/x/crypto/ssh"
+	"xiaoshiai.cn/kube-ssh/pkg/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/extension"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 
@@ -56,7 +56,7 @@ func (s *serverSession) release() {
 		close(s.winch)
 	}
 	s.tasks.Wait()
-	_ = s.Channel.Close()
+	_ = s.Close()
 }
 
 // sessionListener records one request listener started for the session.
@@ -213,6 +213,10 @@ func (s *serverSession) handleAgentForwardRequest(request *cryptossh.Request) {
 
 func (s *serverSession) handleExtensionRequest(request *cryptossh.Request) {
 	p := s.protocol
+	if p.extensionOptions.Disabled {
+		_ = request.Reply(false, nil)
+		return
+	}
 	s.startExternalRequest(request, extension.KindRequests, request.Type,
 		extensionRequestRoute(request.Type), p.readExtensionEnvironment)
 }

@@ -2,8 +2,20 @@
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "kube-ssh.nodeEnabled" -}}
+{{- define "kube-ssh.nodeCRIEnabled" -}}
 {{- if eq .Values.kubeSsh.managed.transport "cri" -}}true{{- end -}}
+{{- end -}}
+
+{{- define "kube-ssh.nodeHostEnabled" -}}
+{{- if .Values.kubeSsh.node.host.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "kube-ssh.nodeDaemonSetEnabled" -}}
+{{- if or (eq .Values.kubeSsh.managed.transport "cri") .Values.kubeSsh.node.host.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "kube-ssh.nodeEnabled" -}}
+{{- if or (eq .Values.kubeSsh.managed.transport "cri") .Values.kubeSsh.nodeSSH.enabled .Values.kubeSsh.node.host.enabled -}}true{{- end -}}
 {{- end -}}
 
 {{- define "kube-ssh.nodeTLSSecretName" -}}
@@ -15,7 +27,8 @@
 {{- end -}}
 
 {{- define "kube-ssh.nodeServerName" -}}
-{{- default (printf "%s-node.%s.svc" (include "kube-ssh.fullname" .) .Release.Namespace) .Values.kubeSsh.managed.node.serverName -}}
+{{- $override := default .Values.kubeSsh.managed.node.serverName .Values.kubeSsh.node.serverName -}}
+{{- default (printf "%s-node.%s.svc" (include "kube-ssh.fullname" .) .Release.Namespace) $override -}}
 {{- end -}}
 
 {{- define "kube-ssh.nodeServiceAccountName" -}}

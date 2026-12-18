@@ -78,6 +78,8 @@ func TestParseUserLocator(t *testing.T) {
 		"default.notebook~app.",
 		"default.notebook~app..sidecar",
 		"default.~pod",
+		"foo+default.notebook",
+		"node+worker.1",
 	} {
 		t.Run("invalid/"+user, func(t *testing.T) {
 			if _, ok := ParseUserLocator(user); ok {

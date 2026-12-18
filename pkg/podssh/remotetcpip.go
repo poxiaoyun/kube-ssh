@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	cryptossh "golang.org/x/crypto/ssh"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
+	"xiaoshiai.cn/kube-ssh/pkg/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 

@@ -7,10 +7,10 @@ import (
 	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
+	"xiaoshiai.cn/kube-ssh/pkg/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/extension"
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 
@@ -19,6 +19,9 @@ const DefaultListenerStopTimeout = 5 * time.Second
 
 // ExtensionOptions configures container extension routing for one connection.
 type ExtensionOptions struct {
+	// Disabled rejects all extension channels, session requests, and subsystems
+	// without invoking exec-extension.
+	Disabled bool
 	// ExtensionRoots lists container extension roots in search order.
 	ExtensionRoots []string
 	// EnvOverrides lists names an external extension may set in its session.
@@ -44,6 +47,10 @@ func (p *Protocol) extensionCommand(kind, name string) []string {
 }
 
 func (p *Protocol) handleExtensionChannel(conn cryptossh.Conn, incoming cryptossh.NewChannel) {
+	if p.extensionOptions.Disabled {
+		_ = incoming.Reject(cryptossh.UnknownChannelType, "extensions are disabled")
+		return
+	}
 	name := incoming.ChannelType()
 	finish, ok := p.onChannel(incoming, sshprotocol.Operation{ChannelType: name})
 	if !ok {

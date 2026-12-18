@@ -5,8 +5,8 @@ import (
 
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/extension"
+	"xiaoshiai.cn/kube-ssh/pkg/node/client"
 	"xiaoshiai.cn/kube-ssh/pkg/podssh"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/cri"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	webhookclient "xiaoshiai.cn/kube-ssh/pkg/webhook"
 )
@@ -26,6 +26,8 @@ type Options struct {
 	HostKeyFile        string                `json:"hostKeyFile,omitempty"`
 	Kubeconfig         string                `json:"kubeconfig,omitempty"`
 	PodSSH             PodSSHOptions         `json:"podSSH,omitempty"`
+	NodeSSH            NodeSSHOptions        `json:"nodeSSH,omitempty"`
+	Node               NodeTransportOptions  `json:"node,omitempty"`
 	Helper             HelperOptions         `json:"helper,omitempty"`
 	AccessPolicy       AccessPolicyOptions   `json:"accessPolicy,omitempty"`
 	Policy             PolicyOptions         `json:"policy,omitempty"`
@@ -63,16 +65,26 @@ type ExtensionOptions struct {
 
 // PodSSHOptions selects the transport used by Pod SSH.
 type PodSSHOptions struct {
-	Transport string               `json:"transport,omitempty"`
-	Node      NodeTransportOptions `json:"node,omitempty"`
+	Transport string `json:"transport,omitempty"`
 }
 
-// NodeTransportOptions configures the gateway-to-node transport.
+// NodeSSHOptions controls SSH access to Kubernetes Nodes.
+type NodeSSHOptions struct {
+	// Enabled turns on node+<nodeName> and node+<nodeAccess>~<nodeName> routing.
+	Enabled bool `json:"enabled,omitempty"`
+}
+
+// NodeTransportOptions configures the shared gateway-to-node transport used by
+// Pod CRI transport and Node SSH.
 type NodeTransportOptions struct {
-	Port       int             `json:"port,omitempty"`
-	ServerName string          `json:"serverName,omitempty"`
-	CAFile     string          `json:"caFile,omitempty"`
-	Auth       cri.AuthOptions `json:"auth,omitempty"`
+	// Port is the node data-plane HTTPS streaming port.
+	Port int `json:"port,omitempty"`
+	// ServerName is the TLS server name verified against kube-ssh-node certificates.
+	ServerName string `json:"serverName,omitempty"`
+	// CAFile is the PEM CA bundle verifying kube-ssh-node certificates.
+	CAFile string `json:"caFile,omitempty"`
+	// Auth configures gateway-to-node request authentication.
+	Auth nodeclient.AuthOptions `json:"auth,omitempty"`
 }
 
 // PolicyOptions holds policy defaults and the upper limits they may reach.
@@ -141,12 +153,12 @@ func NewDefaultOptions() *Options {
 		ListenAddress: ":2222",
 		PodSSH: PodSSHOptions{
 			Transport: PodSSHTransportAPIServer,
-			Node: NodeTransportOptions{
-				Port:       10443,
-				ServerName: "kube-ssh-node.kube-ssh.svc",
-				Auth: cri.AuthOptions{
-					Mode: cri.AuthModeKubernetes,
-				},
+		},
+		Node: NodeTransportOptions{
+			Port:       nodeclient.DefaultNodeStreamPort,
+			ServerName: "kube-ssh-node.kube-ssh.svc",
+			Auth: nodeclient.AuthOptions{
+				Mode: nodeclient.AuthModeKubernetes,
 			},
 		},
 		Helper:  HelperOptions{Path: "/usr/local/bin/kube-ssh-helper", RemoteDir: "/tmp"},

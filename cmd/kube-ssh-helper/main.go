@@ -10,7 +10,7 @@ import (
 	"syscall"
 
 	"xiaoshiai.cn/kube-ssh/extension-protocol"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
+	"xiaoshiai.cn/kube-ssh/pkg/backend/helper"
 )
 
 func main() {

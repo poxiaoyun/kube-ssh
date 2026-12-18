@@ -128,3 +128,22 @@ func TestAuthorizerNonAccessIdentityAbstains(t *testing.T) {
 		t.Fatalf("decision = %q, err = %v, want Deny", decision, err)
 	}
 }
+
+func TestAuthorizerAbstainsForNodeTarget(t *testing.T) {
+	decision, _, err := NewAuthorizer(NewMemoryStore(), AuthorizerOptions{}).
+		Authorize(context.Background(), authz.Request{
+			Attributes: authz.Attributes{
+				Action: string(authz.CapabilityShell),
+				Resources: []authz.AttributeResource{
+					{Resource: "targets", Name: target.KindNode},
+					{Resource: "nodes", Name: "worker-1"},
+				},
+			},
+		})
+	if err != nil {
+		t.Fatalf("Authorize() error = %v", err)
+	}
+	if decision != authz.DecisionNoOpinion {
+		t.Fatalf("decision = %q, want NoOpinion", decision)
+	}
+}

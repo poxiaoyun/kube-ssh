@@ -5,7 +5,7 @@ import (
 	"io"
 	"sync"
 
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
 )
 
 // helperProcess adapts a streaming exec to asynchronous duplex stdio.

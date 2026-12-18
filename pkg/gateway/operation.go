@@ -64,10 +64,15 @@ func (s *gateway) authorizeOperation(sc *operationContext, spec operationSpec) (
 	sc.audit.Fields["capability"] = string(spec.capability)
 	maps.Copy(sc.audit.Fields, spec.auditFields)
 
+	nodeAccessName := ""
+	if sc.target.Node != nil {
+		nodeAccessName = sc.target.Node.NodeAccess
+	}
 	decision, reason, err := s.authz.Authorize(sc.ctx, authz.Request{
 		User:             sc.info.User,
 		Method:           sc.info.Method,
 		Access:           sc.target.Access,
+		NodeAccess:       nodeAccessName,
 		AccessCredential: sc.info.AccessCredential,
 		Attributes:       spec.attrs,
 	})

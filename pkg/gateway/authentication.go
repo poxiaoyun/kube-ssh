@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	cryptossh "golang.org/x/crypto/ssh"
-	"xiaoshiai.cn/kube-ssh/pkg/accesspolicy"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
@@ -37,41 +36,31 @@ func (s *gateway) authenticationConfig(ctx *connectionState, enabled []string) *
 		}
 		return &cryptossh.Permissions{ExtraData: map[any]any{authenticationResultKey{}: result}}, nil
 	}
-	locateAccess := func(conn cryptossh.ConnMetadata) (*target.Access, error) {
-		access, provided, err := accesspolicy.Locate(ctx, s.accessPolicy, conn.User())
-		if err != nil {
-			slog.WarnContext(ctx, "locate access for SSH locator", "ssh_username", conn.User(), "err", err)
-		}
-		if err != nil || !provided {
-			return nil, errAuthenticationRejected
-		}
-		return &access, nil
-	}
 	publicKey := func(conn cryptossh.ConnMetadata, key cryptossh.PublicKey) (*cryptossh.Permissions, error) {
 		fingerprint, reported = cryptossh.FingerprintSHA256(key), false
-		access, err := locateAccess(conn)
+		located, err := s.locateTarget(ctx, conn.User())
 		if err != nil {
 			return nil, err
 		}
-		info, err := s.authn.AuthenticatePublicKey(ctx, conn.User(), key)
+		info, err := located.authenticatePublicKey(ctx, conn.User(), key)
 		if err != nil {
 			return nil, err
 		}
 		return &cryptossh.Permissions{ExtraData: map[any]any{
-			authenticationResultKey{}: &authenticationResult{info: info, fingerprint: fingerprint, credential: metrics.CredentialPublicKey, access: access},
+			authenticationResultKey{}: &authenticationResult{info: info, fingerprint: fingerprint, credential: metrics.CredentialPublicKey, access: located.access},
 		}}, nil
 	}
 	password := func(conn cryptossh.ConnMetadata, value []byte) (*cryptossh.Permissions, error) {
 		reported = false
-		access, err := locateAccess(conn)
+		located, err := s.locateTarget(ctx, conn.User())
 		if err != nil {
 			return nil, err
 		}
-		info, err := s.authn.AuthenticateBasic(ctx, conn.User(), string(value))
+		info, err := located.authenticatePassword(ctx, conn.User(), string(value))
 		if err != nil {
 			return nil, err
 		}
-		return finish(&authenticationResult{info: info, credential: metrics.CredentialPassword, access: access})
+		return finish(&authenticationResult{info: info, credential: metrics.CredentialPassword, access: located.access})
 	}
 	return &cryptossh.ServerConfig{
 		// This only enables the guarded none callback. It must never return nil

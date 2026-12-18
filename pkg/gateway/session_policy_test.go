@@ -133,7 +133,7 @@ func TestResolveSessionPolicyRejectsShellOutsideLimit(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "notebook"},
 		Spec:       sshv1.AccessSpec{Session: &sshv1.SessionPolicy{DefaultShell: "/bin/bash"}},
 	}}}
-	_, err := s.resolveSessionPolicy(context.Background(), &target.Access{Namespace: "default", Name: "notebook"})
+	_, err := s.resolveSessionPolicy(context.Background(), &target.Access{Namespace: "default", Name: "notebook"}, "")
 	if err == nil {
 		t.Fatal("resolveSessionPolicy() error = nil, want shell limit rejection")
 	}

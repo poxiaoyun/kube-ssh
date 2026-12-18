@@ -29,6 +29,7 @@ import (
 type SshV1Interface interface {
 	RESTClient() rest.Interface
 	AccessesGetter
+	NodeAccessesGetter
 }
 
 // SshV1Client is used to interact with features provided by the ssh.xiaoshiai.cn group.
@@ -38,6 +39,10 @@ type SshV1Client struct {
 
 func (c *SshV1Client) Accesses(namespace string) AccessInterface {
 	return newAccesses(c, namespace)
+}
+
+func (c *SshV1Client) NodeAccesses() NodeAccessInterface {
+	return newNodeAccesses(c)
 }
 
 // NewForConfig creates a new SshV1Client for the given config.

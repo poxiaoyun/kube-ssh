@@ -6,8 +6,8 @@ import (
 	"sync"
 
 	cryptossh "golang.org/x/crypto/ssh"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )

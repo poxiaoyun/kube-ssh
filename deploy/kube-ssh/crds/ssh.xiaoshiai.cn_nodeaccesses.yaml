@@ -1,0 +1,406 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: nodeaccesses.ssh.xiaoshiai.cn
+spec:
+  group: ssh.xiaoshiai.cn
+  names:
+    kind: NodeAccess
+    listKind: NodeAccessList
+    plural: nodeaccesses
+    shortNames:
+    - nacc
+    singular: nodeaccess
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=='Valid')].status
+      name: Valid
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.matchedNodes
+      name: Nodes
+      type: integer
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          NodeAccess declares cluster-scoped SSH access policy for Kubernetes Nodes.
+
+          Unlike Access (which is workload-local inside a namespace), NodeAccess is
+          cluster-scoped because Node SSH grants host-namespace access. A NodeAccess
+          defines which Nodes are permitted (via nodeSelector and/or nodeNames),
+          optional local credentials, capability policies, and session limits. Callers
+          connect using "node+<nodeAccess>~<nodeName>" and always name one explicit
+          Node; NodeAccess never performs random Node selection.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: NodeAccessSpec is the desired cluster-scoped Node SSH access
+              surface.
+            properties:
+              credentials:
+                description: |-
+                  Credentials are accepted local authentication material for this
+                  NodeAccess. When omitted, gateway-level identity providers authenticate
+                  callers and Kubernetes SAR or an authorization webhook decides access.
+                items:
+                  description: NodeAccessCredential is one accepted credential rule
+                    for a NodeAccess.
+                  properties:
+                    capabilities:
+                      description: Capabilities limits what this credential can do
+                        on matched Nodes.
+                      properties:
+                        allow:
+                          description: |-
+                            Allow is the list of SSH capabilities allowed for this credential. Omitted
+                            or empty inherits the gateway defaults, which exclude ssh_extension unless
+                            it is explicitly enabled. Built-in capability names are listed on
+                            Capability; implementation-defined names are also accepted so new
+                            capabilities do not require a CRD schema change.
+                          items:
+                            description: |-
+                              Capability is an SSH operation type. The constants below name the built-in
+                              capabilities. Policy may also carry implementation-defined names so new
+                              capabilities can be introduced without changing the CRD schema.
+                            minLength: 1
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        localForward:
+                          description: |-
+                            LocalForward restricts direct-tcpip forwarding when set. If omitted,
+                            local forwarding is not additionally restricted by this access object.
+                          properties:
+                            allowDestinations:
+                              description: |-
+                                AllowDestinations are allowed host:port expressions. Examples:
+                                  - "127.0.0.1:8080"
+                                  - "*:8080"
+                                  - "*:*"
+
+                                An asterisk matches any sequence of characters; "*" allows every value.
+
+                                Omitted or empty inherits the gateway's allowed destinations.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: set
+                          type: object
+                        remoteForward:
+                          description: |-
+                            RemoteForward restricts tcpip-forward when set. If omitted, remote
+                            forwarding is not additionally restricted by this access object.
+                          properties:
+                            allowBinds:
+                              description: |-
+                                AllowBinds are allowed bind expressions. Examples:
+                                  - "127.0.0.1:10022"
+                                  - "127.0.0.1:*"
+                                  - "*:10022"
+
+                                An asterisk matches any sequence of characters; "*" allows every value.
+
+                                Omitted or empty inherits the gateway's allowed binds.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: set
+                          type: object
+                      type: object
+                    extra:
+                      additionalProperties:
+                        items:
+                          type: string
+                        type: array
+                      description: Extra carries provider-specific identity attributes.
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    groups:
+                      description: Groups are local kube-ssh groups attached to this
+                        user.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    passwords:
+                      description: Passwords are opaque tokens submitted through the
+                        SSH password method.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    passwordsFrom:
+                      description: PasswordsFrom references Secret keys containing
+                        password-token values.
+                      items:
+                        description: |-
+                          SecretKeyRef references one key in a namespaced Kubernetes Secret from a
+                          cluster-scoped resource such as NodeAccess.
+                        properties:
+                          key:
+                            description: Key is the key within the referenced Secret.
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the referenced Secret name.
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: Namespace is the namespace containing the
+                              referenced Secret.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        - namespace
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    publicKeys:
+                      description: PublicKeys are OpenSSH authorized_keys lines accepted
+                        as possession proof.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    publicKeysFrom:
+                      description: |-
+                        PublicKeysFrom references Secret keys containing OpenSSH authorized_keys
+                        lines.
+                      items:
+                        description: |-
+                          SecretKeyRef references one key in a namespaced Kubernetes Secret from a
+                          cluster-scoped resource such as NodeAccess.
+                        properties:
+                          key:
+                            description: Key is the key within the referenced Secret.
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the referenced Secret name.
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: Namespace is the namespace containing the
+                              referenced Secret.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        - namespace
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    uid:
+                      description: |-
+                        UID is an optional stable external or human-readable identifier for the
+                        local user.
+                      type: string
+                    username:
+                      description: |-
+                        Username is the local username produced by this credential and the stable
+                        identifier for this credential entry.
+                      minLength: 1
+                      type: string
+                  required:
+                  - username
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - username
+                x-kubernetes-list-type: map
+              gatewayClassName:
+                description: |-
+                  GatewayClassName selects the kube-ssh gateway class that owns this
+                  NodeAccess. Omitted selects the default (classless) gateway.
+                maxLength: 253
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
+              nodeNames:
+                description: |-
+                  NodeNames restricts accessible Nodes to the listed Kubernetes Node names.
+                  When combined with NodeSelector, a Node must match both.
+                items:
+                  type: string
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: |-
+                  NodeSelector restricts accessible Nodes to those whose labels match every
+                  key/value pair. When combined with NodeNames, a Node must match both.
+                minProperties: 1
+                type: object
+                x-kubernetes-map-type: atomic
+              session:
+                description: Session defines defaults and limits used for shell and
+                  exec sessions.
+                properties:
+                  defaultShell:
+                    description: |-
+                      DefaultShell is used for shell sessions and as the shell for "sh -c" style
+                      exec requests. When empty, kube-ssh should use its server default.
+                    type: string
+                  envAllowlist:
+                    description: |-
+                      EnvAllowlist controls SSH client env requests for this access object.
+                      When omitted, kube-ssh uses the server-wide allowlist. When set to an
+                      empty list, no client env requests are allowed. Values are exact env names,
+                      prefix patterns ending in "*", or "*" for all names. This field can only
+                      narrow the server-wide allowlist.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  idleTimeout:
+                    description: |-
+                      IdleTimeout is the maximum idle period for SSH connections using this
+                      Access. Client keepalives and SSH traffic may count as activity. This
+                      field is bounded by the gateway's idle-timeout limit.
+                    format: duration
+                    type: string
+                  maxDuration:
+                    description: |-
+                      MaxDuration is the maximum lifetime for SSH connections using this Access.
+                      When exceeded, kube-ssh closes the whole SSH connection, including shell,
+                      exec, sftp, local-forward, and remote-forward channels. This field can
+                      not exceed the gateway's maximum-duration limit.
+                    format: duration
+                    type: string
+                type: object
+            type: object
+            x-kubernetes-validations:
+            - message: at least one of nodeSelector or nodeNames is required
+              rule: (has(self.nodeSelector) && size(self.nodeSelector) > 0) || (has(self.nodeNames)
+                && size(self.nodeNames) > 0)
+          status:
+            description: NodeAccessStatus is observed state for a NodeAccess.
+            properties:
+              conditions:
+                description: Conditions describe validation and readiness of this
+                  NodeAccess.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              endpoints:
+                description: |-
+                  Endpoints are gateway-advertised SSH connection targets for this
+                  NodeAccess.
+                items:
+                  description: AccessStatusEndpoint is one address advertised by the
+                    owning gateway.
+                  properties:
+                    address:
+                      description: |-
+                        Address is a DNS name or IP plus port, or the platform Node address
+                        placeholder {NodeIP} plus port. IPv6 addresses must be bracketed.
+                      type: string
+                    username:
+                      description: Username is the SSH target locator for this Access.
+                      type: string
+                  required:
+                  - address
+                  - username
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - address
+                x-kubernetes-list-type: map
+              matchedNodes:
+                description: |-
+                  MatchedNodes is the number of Ready Nodes currently permitted by this
+                  NodeAccess.
+                format: int32
+                type: integer
+              observedGeneration:
+                description: |-
+                  ObservedGeneration is the latest metadata.generation processed by the
+                  gateway status controller.
+                format: int64
+                type: integer
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

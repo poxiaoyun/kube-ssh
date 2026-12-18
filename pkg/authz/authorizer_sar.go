@@ -8,17 +8,22 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"xiaoshiai.cn/kube-ssh/pkg/authn"
 )
 
 const (
 	kubernetesTargetKind = "kube"
+	nodeTargetKind       = "node"
 	kubernetesNamespaces = "namespaces"
 	kubernetesPods       = "pods"
+	kubernetesNodes      = "nodes"
 
 	kubernetesVerbCreate             = "create"
 	kubernetesResourcePods           = "pods"
+	kubernetesResourceNodes          = "nodes"
 	kubernetesSubresourceExec        = "exec"
 	kubernetesSubresourcePortForward = "portforward"
+	kubernetesSubresourceSSH         = "ssh"
 )
 
 // KubernetesSARAuthorizer checks whether the authenticated user has Kubernetes
@@ -41,10 +46,17 @@ func (a *KubernetesSARAuthorizer) Authorize(ctx context.Context, req Request) (D
 	}
 	user := req.User
 	attrs := req.Attributes
-	if resourceValue(attrs.Resources, "targets") != kubernetesTargetKind {
+	switch resourceValue(attrs.Resources, "targets") {
+	case kubernetesTargetKind:
+		return a.authorizePod(ctx, user, attrs)
+	case nodeTargetKind:
+		return a.authorizeNode(ctx, user, attrs)
+	default:
 		return DecisionNoOpinion, "", nil
 	}
+}
 
+func (a *KubernetesSARAuthorizer) authorizePod(ctx context.Context, user authn.UserInfo, attrs Attributes) (Decision, string, error) {
 	subresource, ok := kubernetesSARSubresource(attrs)
 	if !ok {
 		return DecisionNoOpinion, "", nil
@@ -59,21 +71,45 @@ func (a *KubernetesSARAuthorizer) Authorize(ctx context.Context, req Request) (D
 		return DecisionDeny, "kubernetes user is required", nil
 	}
 
+	return a.evaluateSAR(ctx, user, &authorizationv1.ResourceAttributes{
+		Namespace:   namespace,
+		Verb:        kubernetesVerbCreate,
+		Group:       "",
+		Resource:    kubernetesResourcePods,
+		Subresource: subresource,
+		Name:        pod,
+	})
+}
+
+func (a *KubernetesSARAuthorizer) authorizeNode(ctx context.Context, user authn.UserInfo, attrs Attributes) (Decision, string, error) {
+	if !isNodeSARCapability(attrs) {
+		return DecisionNoOpinion, "", nil
+	}
+	nodeName := resourceValue(attrs.Resources, kubernetesNodes)
+	if nodeName == "" {
+		return DecisionDeny, "node target requires node name", fmt.Errorf("kubernetes SAR requires node name")
+	}
+	if user.Name == "" {
+		return DecisionDeny, "kubernetes user is required", nil
+	}
+	return a.evaluateSAR(ctx, user, &authorizationv1.ResourceAttributes{
+		Verb:        kubernetesVerbCreate,
+		Group:       "",
+		Resource:    kubernetesResourceNodes,
+		Subresource: kubernetesSubresourceSSH,
+		Name:        nodeName,
+	})
+}
+
+func (a *KubernetesSARAuthorizer) evaluateSAR(ctx context.Context, user authn.UserInfo, attrs *authorizationv1.ResourceAttributes) (Decision, string, error) {
 	sar, err := a.client.
 		AuthorizationV1().
 		SubjectAccessReviews().
 		Create(ctx, &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:   user.Name,
-				Groups: user.Groups,
-				ResourceAttributes: &authorizationv1.ResourceAttributes{
-					Namespace:   namespace,
-					Verb:        kubernetesVerbCreate,
-					Group:       "",
-					Resource:    kubernetesResourcePods,
-					Subresource: subresource,
-					Name:        pod,
-				},
+				User:               user.Name,
+				Groups:             user.Groups,
+				ResourceAttributes: attrs,
 			},
 		}, metav1.CreateOptions{})
 	if err != nil {
@@ -90,6 +126,15 @@ func (a *KubernetesSARAuthorizer) Authorize(ctx context.Context, req Request) (D
 		reason = "kubernetes rbac denied"
 	}
 	return DecisionDeny, reason, nil
+}
+
+func isNodeSARCapability(attrs Attributes) bool {
+	switch Capability(attrs.Action) {
+	case CapabilityShell, CapabilityExec, CapabilitySFTP, CapabilitySCP, CapabilityLocalForward, CapabilityRemoteForward, CapabilityAgentForward:
+		return true
+	default:
+		return false
+	}
 }
 
 func kubernetesSARSubresource(attrs Attributes) (string, bool) {

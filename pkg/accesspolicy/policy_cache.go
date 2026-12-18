@@ -2,7 +2,6 @@ package accesspolicy
 
 import (
 	"context"
-	"crypto/subtle"
 	"fmt"
 	"strings"
 
@@ -83,138 +82,71 @@ func (c *PolicyCache) MatchPassword(ctx context.Context, sshUser, token string) 
 	if token == "" {
 		return nil, authn.ErrNotProvided
 	}
-	locator, ok := ParseUserLocator(sshUser)
-	if !ok {
-		return nil, authn.ErrNotProvided
-	}
-	access, _, provided, err := locateAccess(ctx, c, locator)
+	access, entries, err := c.locateCredentialEntries(ctx, sshUser, true)
 	if err != nil {
 		return nil, err
 	}
-	if !provided {
-		return nil, authn.ErrNotProvided
-	}
-	if err := validateCredentialUsernames(access); err != nil {
+	idx, err := authn.MatchCredentialPassword("access "+access.Namespace+"/"+access.Name, entries, token)
+	if err != nil {
 		return nil, err
 	}
-	matches := make([]int, 0, 1)
-	for i := range access.Spec.Credentials {
-		values, err := c.credentialPasswords(access.Namespace, access.Spec.Credentials[i])
-		if err != nil {
-			return nil, err
-		}
-		for value := range values {
-			if subtle.ConstantTimeCompare([]byte(value), []byte(token)) == 1 {
-				matches = append(matches, i)
-				break
-			}
-		}
-	}
-	return credentialMatch(access, matches, "password")
+	copied := access.DeepCopy()
+	return &CredentialMatch{Access: copied, Credential: &copied.Spec.Credentials[idx]}, nil
 }
 
 func (c *PolicyCache) MatchPublicKey(ctx context.Context, sshUser string, pubkey cryptossh.PublicKey) (*CredentialMatch, error) {
 	if pubkey == nil {
 		return nil, authn.ErrNotProvided
 	}
-	locator, ok := ParseUserLocator(sshUser)
-	if !ok {
-		return nil, authn.ErrNotProvided
-	}
-	access, _, provided, err := locateAccess(ctx, c, locator)
+	access, entries, err := c.locateCredentialEntries(ctx, sshUser, false)
 	if err != nil {
 		return nil, err
 	}
-	if !provided {
-		return nil, authn.ErrNotProvided
-	}
-	if err := validateCredentialUsernames(access); err != nil {
+	idx, err := authn.MatchCredentialPublicKey("access "+access.Namespace+"/"+access.Name, entries, pubkey)
+	if err != nil {
 		return nil, err
 	}
-	fingerprint := cryptossh.FingerprintSHA256(pubkey)
-	matches := make([]int, 0, 1)
-	for i := range access.Spec.Credentials {
-		values, err := c.credentialPublicKeys(access.Namespace, access.Spec.Credentials[i])
-		if err != nil {
-			return nil, err
-		}
-		if _, ok := values[fingerprint]; ok {
-			matches = append(matches, i)
-		}
-	}
-	return credentialMatch(access, matches, "public key")
-}
-
-func credentialMatch(access *sshv1.Access, matches []int, kind string) (*CredentialMatch, error) {
-	if len(matches) == 0 {
-		return nil, authn.ErrNotProvided
-	}
-	if len(matches) > 1 {
-		return nil, fmt.Errorf("%s maps to multiple credential identities in access %s/%s", kind, access.Namespace, access.Name)
-	}
 	copied := access.DeepCopy()
-	return &CredentialMatch{Access: copied, Credential: &copied.Spec.Credentials[matches[0]]}, nil
+	return &CredentialMatch{Access: copied, Credential: &copied.Spec.Credentials[idx]}, nil
 }
 
-// validateCredentialUsernames makes the status controller's identity constraint
-// effective on the authentication path: one Access maps one username to one
-// credential identity.
-func validateCredentialUsernames(access *sshv1.Access) error {
-	seen := make(map[string]struct{}, len(access.Spec.Credentials))
-	for _, credential := range access.Spec.Credentials {
-		if credential.Username == "" {
-			return fmt.Errorf("access %s/%s has a credential without username", access.Namespace, access.Name)
-		}
-		if _, exists := seen[credential.Username]; exists {
-			return fmt.Errorf("access %s/%s has duplicate credential username %q", access.Namespace, access.Name, credential.Username)
-		}
-		seen[credential.Username] = struct{}{}
+func (c *PolicyCache) locateCredentialEntries(ctx context.Context, sshUser string, loadPasswords bool) (*sshv1.Access, []authn.CredentialEntry, error) {
+	locator, ok := ParseUserLocator(sshUser)
+	if !ok {
+		return nil, nil, authn.ErrNotProvided
 	}
-	return nil
-}
-
-func (c *PolicyCache) credentialPasswords(namespace string, credential sshv1.AccessCredential) (map[string]struct{}, error) {
-	values := make(map[string]struct{}, len(credential.Passwords))
-	for _, value := range credential.Passwords {
-		if value != "" {
-			values[value] = struct{}{}
-		}
+	access, _, provided, err := locateAccess(ctx, c, locator)
+	if err != nil {
+		return nil, nil, err
 	}
-	for _, ref := range credential.PasswordsFrom {
-		value, err := c.SecretValue(namespace, ref)
-		if err != nil {
-			return nil, err
-		}
-		for _, token := range splitSecretLines(string(value)) {
-			values[token] = struct{}{}
-		}
+	if !provided {
+		return nil, nil, authn.ErrNotProvided
 	}
-	return values, nil
-}
-
-func (c *PolicyCache) credentialPublicKeys(namespace string, credential sshv1.AccessCredential) (map[string]struct{}, error) {
-	values := make(map[string]struct{}, len(credential.PublicKeys))
-	for _, line := range credential.PublicKeys {
-		fingerprint := keyFingerprint(line)
-		if fingerprint == "" {
-			return nil, fmt.Errorf("credential %q in namespace %q contains an invalid public key", credential.Username, namespace)
-		}
-		values[fingerprint] = struct{}{}
-	}
-	for _, ref := range credential.PublicKeysFrom {
-		value, err := c.SecretValue(namespace, ref)
-		if err != nil {
-			return nil, err
-		}
-		for _, line := range splitSecretLines(string(value)) {
-			fingerprint := keyFingerprint(line)
-			if fingerprint == "" {
-				return nil, fmt.Errorf("credential %q public key reference %s/%s:%s contains an invalid public key", credential.Username, namespace, ref.Name, ref.Key)
+	entries := make([]authn.CredentialEntry, 0, len(access.Spec.Credentials))
+	for _, cred := range access.Spec.Credentials {
+		entry := authn.CredentialEntry{Username: cred.Username}
+		if loadPasswords {
+			entry.Passwords = append([]string(nil), cred.Passwords...)
+			for _, ref := range cred.PasswordsFrom {
+				value, err := c.SecretValue(access.Namespace, ref)
+				if err != nil {
+					return nil, nil, err
+				}
+				entry.Passwords = append(entry.Passwords, splitSecretLines(string(value))...)
 			}
-			values[fingerprint] = struct{}{}
+		} else {
+			entry.PublicKeys = append([]string(nil), cred.PublicKeys...)
+			for _, ref := range cred.PublicKeysFrom {
+				value, err := c.SecretValue(access.Namespace, ref)
+				if err != nil {
+					return nil, nil, err
+				}
+				entry.PublicKeys = append(entry.PublicKeys, splitSecretLines(string(value))...)
+			}
 		}
+		entries = append(entries, entry)
 	}
-	return values, nil
+	return access, entries, nil
 }
 
 // SecretValue returns one same-namespace Secret key referenced by an Access.

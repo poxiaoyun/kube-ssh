@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend/helper"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/backend/helper"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 

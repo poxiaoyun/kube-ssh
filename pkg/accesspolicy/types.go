@@ -40,14 +40,3 @@ type CredentialMatch struct {
 	Access     *sshv1.Access
 	Credential *sshv1.AccessCredential
 }
-
-func copyStringSliceMap(in map[string][]string) map[string][]string {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string][]string, len(in))
-	for k, v := range in {
-		out[k] = append([]string(nil), v...)
-	}
-	return out
-}

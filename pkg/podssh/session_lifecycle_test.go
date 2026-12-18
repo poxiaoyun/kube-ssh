@@ -8,7 +8,7 @@ import (
 	"time"
 
 	ssh "golang.org/x/crypto/ssh"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 

@@ -14,7 +14,8 @@ import (
 	"github.com/hashicorp/yamux"
 	cryptossh "golang.org/x/crypto/ssh"
 	protocol "xiaoshiai.cn/kube-ssh/extension-protocol"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/podssh"
 	"xiaoshiai.cn/kube-ssh/pkg/sshprotocol"
 )
 
@@ -526,3 +527,35 @@ func (b *extensionTestBackend) ExecHelper(_ context.Context, req backend.HelperE
 }
 
 var _ backend.Backend = (*extensionTestBackend)(nil)
+
+func TestPodExtensionsDisabledRejectsChannelsRequestsAndSubsystems(t *testing.T) {
+	b := &extensionTestBackend{}
+	client := dialPodSSH(t, startPodSSHServerWithExtensions(t, b, nil, podssh.ExtensionOptions{Disabled: true}))
+	defer client.Close()
+
+	if _, _, err := client.OpenChannel("custom-channel@example.test", nil); err == nil {
+		t.Fatal("OpenChannel() succeeded with extensions disabled")
+	}
+
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ok, err := session.SendRequest("x11-req", true, nil)
+	if err != nil {
+		t.Fatalf("SendRequest(x11-req) error = %v", err)
+	}
+	if ok {
+		t.Fatal("SendRequest(x11-req) accepted with extensions disabled")
+	}
+	if err := session.RequestSubsystem("custom-subsystem"); err != nil {
+		t.Fatalf("RequestSubsystem() error = %v", err)
+	}
+	if err := session.Wait(); err == nil {
+		t.Fatal("Wait() succeeded for disabled subsystem")
+	}
+	if calls := b.helperCalls.Load(); calls != 0 {
+		t.Fatalf("ExecHelper called %d times, want 0", calls)
+	}
+}

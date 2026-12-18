@@ -16,8 +16,9 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/audit"
 	"xiaoshiai.cn/kube-ssh/pkg/authn"
 	"xiaoshiai.cn/kube-ssh/pkg/authz"
+	"xiaoshiai.cn/kube-ssh/pkg/backend"
 	"xiaoshiai.cn/kube-ssh/pkg/metrics"
-	"xiaoshiai.cn/kube-ssh/pkg/podssh/backend"
+	"xiaoshiai.cn/kube-ssh/pkg/node/access"
 	"xiaoshiai.cn/kube-ssh/pkg/sshproxy"
 	"xiaoshiai.cn/kube-ssh/pkg/target"
 )
@@ -26,15 +27,19 @@ import (
 // AccessPolicy, the Authenticator, the Resolver, the Authorizer, and the audit
 // recorder are required; target-specific adapters are selected by target kind.
 type gateway struct {
-	opts         *Options
-	authn        authn.SSHAuthenticator
-	authz        authz.Authorizer
-	resolver     target.Resolver
-	accessPolicy accesspolicy.AccessGetter
-	podBackend   backend.Backend
-	sshProxy     sshproxy.ConnectionConnector
-	audit        audit.Recorder
-	metrics      metrics.Recorder
+	opts             *Options
+	authn            authn.SSHAuthenticator
+	nodeAuthn        authn.SSHAuthenticator
+	nodeAccessAuthn  authn.SSHAuthenticator
+	authz            authz.Authorizer
+	resolver         target.Resolver
+	accessPolicy     accesspolicy.AccessGetter
+	nodeAccessPolicy nodeaccess.Getter
+	podBackend       backend.Backend
+	nodeBackend      backend.Backend
+	sshProxy         sshproxy.ConnectionConnector
+	audit            audit.Recorder
+	metrics          metrics.Recorder
 }
 
 // Run builds the gateway from opts and runs it until ctx is cancelled.
@@ -91,15 +96,19 @@ func RunWithDependencies(ctx context.Context, opts *Options, deps Dependencies) 
 		}
 	}
 	s := &gateway{
-		opts:         opts,
-		authn:        deps.Authenticator,
-		authz:        deps.Authorizer,
-		audit:        deps.AuditRecorder,
-		metrics:      deps.Metrics,
-		resolver:     deps.Resolver,
-		accessPolicy: deps.AccessPolicy,
-		podBackend:   deps.PodBackend,
-		sshProxy:     deps.SSHProxy,
+		opts:             opts,
+		authn:            deps.Authenticator,
+		nodeAuthn:        deps.NodeAuthenticator,
+		nodeAccessAuthn:  deps.NodeAccessAuthenticator,
+		authz:            deps.Authorizer,
+		audit:            deps.AuditRecorder,
+		metrics:          deps.Metrics,
+		resolver:         deps.Resolver,
+		accessPolicy:     deps.AccessPolicy,
+		nodeAccessPolicy: deps.NodeAccessPolicy,
+		podBackend:       deps.PodBackend,
+		nodeBackend:      deps.NodeBackend,
+		sshProxy:         deps.SSHProxy,
 	}
 	signer, err := loadHostKey(opts.HostKeyFile)
 	if err != nil {
@@ -220,14 +229,18 @@ func (s *gateway) acceptAuthenticated(ctx *connectionState, info *authn.Authenti
 		)
 		return false
 	}
+	nodeAccessName := ""
+	if tgt.Node != nil {
+		nodeAccessName = tgt.Node.NodeAccess
+	}
 	targetEvent := s.connectionEvent(ctx, "target_resolution.result")
 	targetEvent.Actor = auditActor(*info, publicKeyFingerprint)
 	targetEvent.Target = auditTarget(tgt)
-	targetEvent.Access = auditAccess(*info, tgt.Access)
+	targetEvent.Access = auditTargetAccess(*info, tgt.Access, nodeAccessName)
 	targetEvent.Outcome = &audit.Outcome{Result: metrics.ResultSuccess}
 	s.audit.Record(ctx, targetEvent)
 
-	policy, err := s.resolveSessionPolicy(ctx, access)
+	policy, err := s.resolveSessionPolicy(ctx, access, nodeAccessName)
 	if err != nil {
 		s.metrics.
 			AuthAttempt(credential, "session_policy_rejected")

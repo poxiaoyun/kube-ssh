@@ -17,8 +17,9 @@
 ## Architecture invariants
 
 - `gateway` is the composition root. `podssh` and `sshproxy` are connection
-  protocol adapters. `podssh/backend` and the helper are below them. The
-  extension wire protocol and extension client/server stay independent of gateway
+  protocol adapters. `backend` (apiserver, cri, nodehost, helper) is below them,
+  and `node` is the standalone `kube-ssh-node` daemon package. The extension
+  wire protocol and extension client/server stay independent of gateway
   packages.
 - Each fact has one owner and one mutation path. Read it through that owner;
   do not maintain a second writable copy.

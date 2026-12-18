@@ -170,17 +170,37 @@ func TestBuildAuthenticatorWebhook(t *testing.T) {
 
 	opts := NewDefaultOptions()
 	opts.Authentication.Webhook.Server = server.URL
+	opts.Authentication.Anonymous = true
 
-	authenticator, err := buildAuthenticator(opts, authn.NewChain())
+	authSet, err := buildAuthenticators(opts, authn.NewChain(), nil)
 	if err != nil {
-		t.Fatalf("buildAuthenticator() error = %v", err)
+		t.Fatalf("buildAuthenticators() error = %v", err)
 	}
-	info, err := authenticator.AuthenticateBasic(context.Background(), "default.nginx", "secret")
+	info, err := authSet.access.AuthenticateBasic(context.Background(), "default.nginx", "secret")
 	if err != nil {
 		t.Fatalf("AuthenticateBasic() error = %v", err)
 	}
 	if info.User.Name != "alice" {
 		t.Fatalf("user = %#v", info.User)
+	}
+	nodeInfo, err := authSet.node.AuthenticateBasic(context.Background(), "node+worker-1", "secret")
+	if err != nil || nodeInfo.User.Name != "alice" {
+		t.Fatalf("nodeAuthenticator = (%+v, %v), want alice", nodeInfo, err)
+	}
+}
+
+func TestNodeAuthenticatorRejectsAnonymous(t *testing.T) {
+	opts := NewDefaultOptions()
+	opts.Authentication.Anonymous = true
+	authSet, err := buildAuthenticators(opts, authn.NewChain(), nil)
+	if err != nil {
+		t.Fatalf("buildAuthenticators() error = %v", err)
+	}
+	if _, err := authSet.node.AuthenticateBasic(context.Background(), "node+worker-1", "anything"); err == nil {
+		t.Fatal("nodeAuthenticator accepted anonymous credentials")
+	}
+	if _, err := authSet.nodeAccess.AuthenticateBasic(context.Background(), "node+gpu-ops~worker-1", "anything"); err == nil {
+		t.Fatal("nodeAccessAuthenticator accepted anonymous credentials")
 	}
 }
 
