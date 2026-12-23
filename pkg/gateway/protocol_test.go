@@ -193,17 +193,28 @@ func TestConnectionOperationSpecMapsSSHExtensionPaths(t *testing.T) {
 			{Key: "containers", Value: "main"},
 		},
 	}
+	x11Spec := connectionOperationSpec(&operationContext{target: pod}, sshprotocol.Operation{
+		ChannelType: sshprotocol.ChannelSession,
+		RequestType: sshprotocol.RequestX11,
+	})
+	if x11Spec.capability != authz.CapabilityX11Forward || x11Spec.name != "x11_forward" {
+		t.Fatalf("pod x11 request spec = %+v", x11Spec)
+	}
+	if want := pod.String() + "/x11-forward"; x11Spec.attrs.Path != want {
+		t.Fatalf("x11 path = %q, want %q", x11Spec.attrs.Path, want)
+	}
+
 	spec := connectionOperationSpec(&operationContext{target: pod}, sshprotocol.Operation{
 		ChannelType: sshprotocol.ChannelSession,
-		RequestType: "x11-req",
+		RequestType: "custom-req@example.test",
 	})
 	if spec.capability != authz.CapabilitySSHExtension || spec.name != "ssh_extension" {
 		t.Fatalf("pod extension request spec = %+v", spec)
 	}
-	if want := pod.String() + "/channels/session/requests/x11-req"; spec.attrs.Path != want {
+	if want := pod.String() + "/channels/session/requests/custom-req@example.test"; spec.attrs.Path != want {
 		t.Fatalf("path = %q, want %q", spec.attrs.Path, want)
 	}
-	if got := spec.attrs.Extra["request_type"]; len(got) != 1 || got[0] != "x11-req" {
+	if got := spec.attrs.Extra["request_type"]; len(got) != 1 || got[0] != "custom-req@example.test" {
 		t.Fatalf("request_type extra = %#v", got)
 	}
 

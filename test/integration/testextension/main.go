@@ -1,6 +1,6 @@
-// Command testextension is a container extension used by kube-ssh e2e tests. It
-// accepts one x11-req, listens on a loopback display, and opens an x11 channel
-// for every application connection.
+// Command testextension is a container extension used by kube-ssh integration
+// tests. It accepts one custom request, listens on a loopback port, and opens
+// a reverse custom channel for every application connection.
 package main
 
 import (
@@ -118,7 +118,7 @@ func proxy(ctx context.Context, mux *yamux.Session, application *net.TCPConn) {
 	open := ssh.Marshal(struct {
 		Type string
 		Data []byte
-	}{Type: "x11", Data: data})
+	}{Type: "custom-chan@example.test", Data: data})
 	if err := protocol.WritePayload(remote, open); err != nil {
 		return
 	}

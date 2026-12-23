@@ -185,7 +185,7 @@ func NewDefaultOptions() *Options {
 		Policy: PolicyOptions{
 			Defaults: PolicyRuleOptions{
 				ContainerMode:            "KubernetesDefault",
-				Capabilities:             []string{"shell", "exec", "scp", "sftp", "local_forward", "remote_forward", "agent_forward"},
+				Capabilities:             []string{"shell", "exec", "scp", "sftp", "local_forward", "remote_forward", "agent_forward", "x11_forward"},
 				EnvAllowlist:             []string{"*"},
 				LocalForwardDestinations: []string{"*"},
 				RemoteForwardBinds:       []string{"*"},

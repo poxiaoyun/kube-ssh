@@ -114,6 +114,8 @@ func connectionOperationSpec(sc *operationContext, operation sshprotocol.Operati
 		return connectionRemoteForwardOperationSpec(sc, operation)
 	case operation.RequestType == sshprotocol.RequestAgentForward:
 		return connectionAgentForwardOperationSpec(sc)
+	case operation.RequestType == sshprotocol.RequestX11:
+		return connectionX11ForwardOperationSpec(sc)
 	case operation.ChannelType == sshprotocol.ChannelSession && (operation.RequestType == sshprotocol.RequestShell || operation.RequestType == sshprotocol.RequestExec):
 		argv, _ := shlex.Split(operation.Command, true)
 		return connectionSessionOperationSpec(*sc.target, operation.RequestType, argv, operation.Command)
@@ -176,6 +178,10 @@ func connectionRemoteForwardOperationSpec(sc *operationContext, operation sshpro
 
 func connectionAgentForwardOperationSpec(sc *operationContext) operationSpec {
 	return targetOperationSpec(*sc.target, "agent_forward", authz.CapabilityAgentForward, sc.target.String()+"/agent-forward", nil, nil)
+}
+
+func connectionX11ForwardOperationSpec(sc *operationContext) operationSpec {
+	return targetOperationSpec(*sc.target, "x11_forward", authz.CapabilityX11Forward, sc.target.String()+"/x11-forward", nil, nil)
 }
 
 func connectionSessionOperationSpec(tgt target.Target, requestType string, argv []string, command string) operationSpec {

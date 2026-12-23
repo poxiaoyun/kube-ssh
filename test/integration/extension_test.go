@@ -16,7 +16,7 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
-func TestExtensionX11RequestAndChannel(t *testing.T) {
+func TestExtensionRequestAndChannel(t *testing.T) {
 	extensionBinary := buildTestExtension(t)
 	f := NewFrameworkWithOptions(t, FrameworkOptions{
 		GatewayArgs: []string{
@@ -41,34 +41,28 @@ func TestExtensionX11RequestAndChannel(t *testing.T) {
 	}
 	defer client.Close()
 
-	x11Channels := client.HandleChannelOpen("x11")
+	extChannels := client.HandleChannelOpen("custom-chan@example.test")
 	session, err := client.NewSession()
 	if err != nil {
 		t.Fatalf("NewSession() error = %v", err)
 	}
 	defer session.Close()
 
-	payload := cryptossh.Marshal(struct {
-		SingleConnection bool
-		AuthProtocol     string
-		AuthCookie       string
-		Screen           uint32
-	}{false, "MIT-MAGIC-COOKIE-1", "00112233445566778899aabbccddeeff", 0})
-	ok, err := session.SendRequest("x11-req", true, payload)
+	ok, err := session.SendRequest("custom-req@example.test", true, []byte("setup"))
 	if err != nil || !ok {
-		t.Fatalf("x11-req accepted = %v, error = %v", ok, err)
+		t.Fatalf("custom-req accepted = %v, error = %v", ok, err)
 	}
 
-	command := "port=$(echo $DISPLAY | cut -d: -f2 | cut -d. -f1); port=$((6000+port)); { printf 'x11-integration'; sleep 2; } | nc 127.0.0.1 $port"
+	command := "port=$(echo $DISPLAY | cut -d: -f2 | cut -d. -f1); port=$((6000+port)); { printf 'ext-integration'; sleep 2; } | nc 127.0.0.1 $port"
 	if err := session.Start(command); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
 
 	var newChannel cryptossh.NewChannel
 	select {
-	case newChannel = <-x11Channels:
+	case newChannel = <-extChannels:
 	case <-time.After(10 * time.Second):
-		t.Fatal("x11 channel was not opened")
+		t.Fatal("extension channel was not opened")
 	}
 	channel, requests, err := newChannel.Accept()
 	if err != nil {
@@ -77,11 +71,11 @@ func TestExtensionX11RequestAndChannel(t *testing.T) {
 	defer channel.Close()
 	go cryptossh.DiscardRequests(requests)
 
-	buffer := make([]byte, len("x11-integration"))
+	buffer := make([]byte, len("ext-integration"))
 	if _, err := io.ReadFull(channel, buffer); err != nil {
 		t.Fatalf("channel ReadFull() error = %v", err)
 	}
-	if string(buffer) != "x11-integration" {
+	if string(buffer) != "ext-integration" {
 		t.Fatalf("channel read = %q", buffer)
 	}
 	if _, err := channel.Write([]byte("ok")); err != nil {
@@ -113,7 +107,7 @@ func buildTestExtension(t *testing.T) []byte {
 func installTestExtension(t *testing.T, f *Framework, binary []byte) {
 	t.Helper()
 	const extensionDir = "/tmp/kube-ssh-integration-extensions/requests"
-	script := "mkdir -p " + extensionDir + " && cat > " + extensionDir + "/x11-req && chmod 0755 " + extensionDir + "/x11-req"
+	script := "mkdir -p " + extensionDir + " && cat > " + extensionDir + "/custom-req@example.test && chmod 0755 " + extensionDir + "/custom-req@example.test"
 	result := runCommand(60*time.Second, "kubectl", []string{
 		"-n", f.Namespace, "exec", "-i", "shell", "--", "sh", "-c", script,
 	}, strings.NewReader(string(binary)), map[string]string{"KUBECONFIG": f.Kubeconfig})

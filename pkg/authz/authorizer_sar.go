@@ -130,7 +130,7 @@ func (a *KubernetesSARAuthorizer) evaluateSAR(ctx context.Context, user authn.Us
 
 func isNodeSARCapability(attrs Attributes) bool {
 	switch Capability(attrs.Action) {
-	case CapabilityShell, CapabilityExec, CapabilitySFTP, CapabilitySCP, CapabilityLocalForward, CapabilityRemoteForward, CapabilityAgentForward:
+	case CapabilityShell, CapabilityExec, CapabilitySFTP, CapabilitySCP, CapabilityLocalForward, CapabilityRemoteForward, CapabilityAgentForward, CapabilityX11Forward:
 		return true
 	default:
 		return false
@@ -139,7 +139,7 @@ func isNodeSARCapability(attrs Attributes) bool {
 
 func kubernetesSARSubresource(attrs Attributes) (string, bool) {
 	switch Capability(attrs.Action) {
-	case CapabilityShell, CapabilityExec, CapabilitySFTP, CapabilitySCP, CapabilityRemoteForward, CapabilityAgentForward, CapabilitySSHExtension:
+	case CapabilityShell, CapabilityExec, CapabilitySFTP, CapabilitySCP, CapabilityRemoteForward, CapabilityAgentForward, CapabilityX11Forward, CapabilitySSHExtension:
 		return kubernetesSubresourceExec, true
 	case CapabilityLocalForward:
 		if isKubernetesPodLocalForwardHost(extraValue(attrs.Extra, "destination_host")) {

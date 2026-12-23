@@ -20,20 +20,12 @@ import (
 )
 
 func TestPodExtensionRequestEnvironmentAndChannel(t *testing.T) {
-	payload := cryptossh.Marshal(struct {
-		SingleConnection bool
-		AuthProtocol     string
-		AuthCookie       string
-		Screen           uint32
-	}{false, "MIT-MAGIC-COOKIE-1", "00112233445566778899aabbccddeeff", 0})
-	origin := cryptossh.Marshal(struct {
-		Host string
-		Port uint32
-	}{"127.0.0.1", 1234})
+	payload := []byte("custom-request-payload")
+	origin := []byte("custom-channel-data")
 	stopped := make(chan struct{}, 1)
 	backend := &extensionTestBackend{serve: func(mux *yamux.Session, initial *yamux.Stream, request []byte) (int, error) {
 		if !bytes.Equal(request, payload) {
-			return 1, errors.New("helper received a different X11 request payload")
+			return 1, errors.New("helper received a different extension request payload")
 		}
 		reply := cryptossh.Marshal(struct{ Reply, Env []byte }{
 			Env: []byte("DISPLAY=127.0.0.1:10.0\x00XAUTHORITY=/tmp/kube-ssh-xauth"),
@@ -49,11 +41,11 @@ func TestPodExtensionRequestEnvironmentAndChannel(t *testing.T) {
 		if err := protocol.WritePayload(wrongType, cryptossh.Marshal(struct {
 			Type string
 			Data []byte
-		}{"not-x11@example.test", origin})); err != nil {
+		}{sshprotocol.ChannelX11, origin})); err != nil {
 			return 1, err
 		}
 		if _, err := protocol.ReadReply(wrongType); err == nil || !strings.Contains(err.Error(), "cannot open channel") {
-			return 1, fmt.Errorf("open non-X11 channel under x11-req = %v", err)
+			return 1, fmt.Errorf("open reserved x11 channel under custom extension = %v", err)
 		}
 		// A reverse stream that has not sent its header cannot block another open.
 		pending, err := mux.OpenStream()
@@ -69,7 +61,7 @@ func TestPodExtensionRequestEnvironmentAndChannel(t *testing.T) {
 		if err := protocol.WritePayload(reverse, cryptossh.Marshal(struct {
 			Type string
 			Data []byte
-		}{"x11", origin})); err != nil {
+		}{"custom-chan@example.test", origin})); err != nil {
 			return 1, err
 		}
 		if _, err := protocol.ReadReply(reverse); err != nil {
@@ -83,13 +75,13 @@ func TestPodExtensionRequestEnvironmentAndChannel(t *testing.T) {
 			return 1, err
 		}
 		if string(pong[:]) != "pong" {
-			return 1, fmt.Errorf("X11 response = %q, want pong", pong)
+			return 1, fmt.Errorf("extension response = %q, want pong", pong)
 		}
 		// The setup stream closes to stop admission; active streams can still drain.
 		var extra [1]byte
 		n, err := initial.Read(extra[:])
 		if n != 0 || err != io.EOF {
-			return 1, fmt.Errorf("X11 setup stream read = (%d, %v), want EOF", n, err)
+			return 1, fmt.Errorf("setup stream read = (%d, %v), want EOF", n, err)
 		}
 		if err := initial.Close(); err != nil {
 			return 1, err
@@ -108,27 +100,27 @@ func TestPodExtensionRequestEnvironmentAndChannel(t *testing.T) {
 	client := dialPodSSH(t, address)
 	defer client.Close()
 
-	x11Channels := client.HandleChannelOpen("x11")
-	unexpectedChannels := client.HandleChannelOpen("not-x11@example.test")
+	customChannels := client.HandleChannelOpen("custom-chan@example.test")
+	reservedChannels := client.HandleChannelOpen(sshprotocol.ChannelX11)
 	session, err := client.NewSession()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
 
-	ok, err := session.SendRequest("x11-req", true, payload)
+	ok, err := session.SendRequest("custom-req@example.test", true, payload)
 	if err != nil || !ok {
-		t.Fatalf("x11-req accepted = %v, error = %v", ok, err)
+		t.Fatalf("custom-req accepted = %v, error = %v", ok, err)
 	}
 
 	var channel cryptossh.Channel
 	select {
-	case unexpected := <-unexpectedChannels:
-		_ = unexpected.Reject(cryptossh.Prohibited, "unexpected channel")
-		t.Fatal("x11-req opened a different SSH channel type")
-	case newChannel := <-x11Channels:
+	case reserved := <-reservedChannels:
+		_ = reserved.Reject(cryptossh.Prohibited, "unexpected reserved channel")
+		t.Fatal("custom extension opened reserved x11 channel")
+	case newChannel := <-customChannels:
 		if got := newChannel.ExtraData(); !bytes.Equal(got, origin) {
-			t.Fatalf("x11 channel origin = %x, want %x", got, origin)
+			t.Fatalf("custom channel data = %x, want %x", got, origin)
 		}
 		accepted, requests, err := newChannel.Accept()
 		if err != nil {
@@ -141,13 +133,13 @@ func TestPodExtensionRequestEnvironmentAndChannel(t *testing.T) {
 			t.Fatal(err)
 		}
 		if string(buffer) != "ping" {
-			t.Fatalf("x11 channel read = %q, want ping", buffer)
+			t.Fatalf("custom channel read = %q, want ping", buffer)
 		}
 		if _, err := channel.Write([]byte("pong")); err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("extension did not open an x11 channel")
+		t.Fatal("extension did not open custom channel")
 	}
 
 	output, err := session.Output("env")
@@ -162,7 +154,7 @@ func TestPodExtensionRequestEnvironmentAndChannel(t *testing.T) {
 	}
 
 	operation := <-operations
-	if operation.ChannelType != sshprotocol.ChannelSession || operation.RequestType != "x11-req" {
+	if operation.ChannelType != sshprotocol.ChannelSession || operation.RequestType != "custom-req@example.test" {
 		t.Fatalf("request operation = %+v", operation)
 	}
 
@@ -260,7 +252,7 @@ func TestPodExtensionSubsystem(t *testing.T) {
 func TestPodExtensionRequestDeniedKeepsSessionUsable(t *testing.T) {
 	backend := &extensionTestBackend{}
 	address := startPodSSHServer(t, backend, func(operation sshprotocol.Operation) (sshprotocol.FinishOperation, error) {
-		if operation.RequestType == "x11-req" {
+		if operation.RequestType == "custom-req@example.test" {
 			return func(int, error) {}, errors.New("extension denied")
 		}
 		return func(int, error) {}, nil
@@ -273,18 +265,12 @@ func TestPodExtensionRequestDeniedKeepsSessionUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	payload := cryptossh.Marshal(struct {
-		SingleConnection bool
-		AuthProtocol     string
-		AuthCookie       string
-		Screen           uint32
-	}{false, "MIT-MAGIC-COOKIE-1", "00112233445566778899aabbccddeeff", 0})
-	ok, err := session.SendRequest("x11-req", true, payload)
+	ok, err := session.SendRequest("custom-req@example.test", true, []byte("payload"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ok {
-		t.Fatal("x11-req accepted by denying authorizer")
+		t.Fatal("custom-req accepted by denying authorizer")
 	}
 	output, err := session.Output("env")
 	if err != nil {
@@ -542,12 +528,12 @@ func TestPodExtensionsDisabledRejectsChannelsRequestsAndSubsystems(t *testing.T)
 		t.Fatal(err)
 	}
 	defer session.Close()
-	ok, err := session.SendRequest("x11-req", true, nil)
+	ok, err := session.SendRequest("custom-req@example.test", true, nil)
 	if err != nil {
-		t.Fatalf("SendRequest(x11-req) error = %v", err)
+		t.Fatalf("SendRequest(custom-req) error = %v", err)
 	}
 	if ok {
-		t.Fatal("SendRequest(x11-req) accepted with extensions disabled")
+		t.Fatal("SendRequest(custom-req) accepted with extensions disabled")
 	}
 	if err := session.RequestSubsystem("custom-subsystem"); err != nil {
 		t.Fatalf("RequestSubsystem() error = %v", err)

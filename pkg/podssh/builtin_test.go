@@ -35,6 +35,7 @@ func TestPodBuiltinHelpers(t *testing.T) {
 	t.Run("dial refusal", func(t *testing.T) { testPodRawDialRefusal(t, backend) })
 	t.Run("agent forwarding", func(t *testing.T) { testPodBuiltinAgentForwarding(t, backend) })
 	t.Run("remote forwarding", func(t *testing.T) { testPodBuiltinRemoteForwarding(t, backend) })
+	t.Run("X11 forwarding", func(t *testing.T) { testPodBuiltinX11Forwarding(t, backend) })
 }
 
 func testPodRawSCPUpload(t *testing.T, b backend.Backend) {
@@ -269,6 +270,112 @@ func testPodBuiltinRemoteForwarding(t *testing.T, b backend.Backend) {
 	assertEcho(t, conn, "still connected after cancel and rebind")
 }
 
+func testPodBuiltinX11Forwarding(t *testing.T, b backend.Backend) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	address := startPodSSHServer(t, b, nil)
+	client := dialPodSSH(t, address)
+	defer client.Close()
+
+	x11Channels := client.HandleChannelOpen("x11")
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	payload := ssh.Marshal(struct {
+		SingleConnection bool
+		AuthProtocol     string
+		AuthCookie       string
+		Screen           uint32
+	}{false, "MIT-MAGIC-COOKIE-1", "00112233445566778899aabbccddeeff", 0})
+	ok, err := session.SendRequest("x11-req", true, payload)
+	if err != nil || !ok {
+		t.Fatalf("x11-req accepted = %v, error = %v", ok, err)
+	}
+
+	output, err := session.Output("env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var display, xauth string
+	for field := range strings.FieldsSeq(string(output)) {
+		if v, ok := strings.CutPrefix(field, "DISPLAY="); ok {
+			display = v
+		}
+		if v, ok := strings.CutPrefix(field, "XAUTHORITY="); ok {
+			xauth = v
+		}
+	}
+	if !strings.HasPrefix(display, "127.0.0.1:") || xauth == "" {
+		t.Fatalf("env output = %q; want DISPLAY and XAUTHORITY", output)
+	}
+
+	// Open a fresh session to verify active reverse x11 forwarding before session closes.
+	session2, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err = session2.SendRequest("x11-req", true, payload)
+	if err != nil || !ok {
+		t.Fatalf("second x11-req accepted = %v, error = %v", ok, err)
+	}
+	stdout, err := session2.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session2.Start("env"); err != nil {
+		t.Fatal(err)
+	}
+	envOut, err := io.ReadAll(stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = session2.Wait()
+	_ = session2.Close()
+	if !strings.Contains(string(envOut), "DISPLAY=127.0.0.1:") {
+		t.Fatalf("second env output = %q", envOut)
+	}
+
+	// Keep session3 running while x11-probe dials DISPLAY and exchanges bytes over the x11 channel.
+	session3, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session3.Close()
+	ok, err = session3.SendRequest("x11-req", true, payload)
+	if err != nil || !ok {
+		t.Fatalf("third x11-req accepted = %v, error = %v", ok, err)
+	}
+	if err := session3.Start("x11-probe"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case newChan := <-x11Channels:
+		ch, reqs, err := newChan.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go ssh.DiscardRequests(reqs)
+		buf := make([]byte, len("x11-ok"))
+		if _, err := io.ReadFull(ch, buf); err != nil {
+			t.Fatal(err)
+		}
+		if string(buf) != "x11-ok" {
+			t.Fatalf("x11 channel read = %q, want x11-ok", buf)
+		}
+		if _, err := io.WriteString(ch, "ack"); err != nil {
+			t.Fatal(err)
+		}
+		_ = ch.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("no x11 channel opened")
+	}
+	if err := session3.Wait(); err != nil {
+		t.Fatalf("session3 Wait() error = %v", err)
+	}
+}
+
 type builtinTestBackend struct {
 	backend.Backend
 	binary string
@@ -307,6 +414,8 @@ func (b *builtinTestBackend) ExecHelper(ctx context.Context, req backend.HelperE
 }
 
 func (b *builtinTestBackend) Exec(_ context.Context, req backend.ExecRequest) (int, error) {
+	var display, xauth string
+	isX11Probe := false
 	for _, arg := range req.Command {
 		if path, ok := strings.CutPrefix(arg, "SSH_AUTH_SOCK="); ok {
 			if _, err := os.Stat(path); err != nil {
@@ -316,6 +425,41 @@ func (b *builtinTestBackend) Exec(_ context.Context, req backend.ExecRequest) (i
 			_, _ = fmt.Fprintln(req.Stdout, "agent-socket-ok")
 			return 0, nil
 		}
+		if v, ok := strings.CutPrefix(arg, "DISPLAY="); ok {
+			display = v
+		}
+		if v, ok := strings.CutPrefix(arg, "XAUTHORITY="); ok {
+			xauth = v
+		}
+		if arg == "x11-probe" {
+			isX11Probe = true
+		}
+	}
+	if isX11Probe && display != "" && xauth != "" {
+		if _, err := os.Stat(xauth); err != nil {
+			return 1, err
+		}
+		_, rest, _ := strings.Cut(display, ":")
+		numText, _, _ := strings.Cut(rest, ".")
+		var num int
+		_, _ = fmt.Sscanf(numText, "%d", &num)
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", 6000+num), 2*time.Second)
+		if err != nil {
+			return 1, err
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(conn, "x11-ok"); err != nil {
+			return 1, err
+		}
+		ack := make([]byte, len("ack"))
+		if _, err := io.ReadFull(conn, ack); err != nil {
+			return 1, err
+		}
+		if string(ack) != "ack" {
+			return 1, fmt.Errorf("unexpected x11 ack %q", ack)
+		}
+		return 0, nil
 	}
 	_, _ = fmt.Fprintln(req.Stdout, strings.Join(req.Command, " "))
 	return 0, nil

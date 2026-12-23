@@ -110,24 +110,12 @@ func agentReverse(metadata []byte) (reverseChannel, error) {
 	return reverseChannel{Type: sshprotocol.ChannelAgent}, nil
 }
 
-func extensionRequestRoute(request string) channelRoute {
-	if request != "x11-req" {
-		return externalReverse
+func x11Reverse(metadata []byte) (reverseChannel, error) {
+	var origin tcpOrigin
+	if err := cryptossh.Unmarshal(metadata, &origin); err != nil {
+		return reverseChannel{}, err
 	}
-	return func(metadata []byte) (reverseChannel, error) {
-		channel, err := externalReverse(metadata)
-		if err != nil {
-			return channel, err
-		}
-		if channel.Type != "x11" {
-			return reverseChannel{}, fmt.Errorf("x11 request cannot open channel %q", channel.Type)
-		}
-		var origin tcpOrigin
-		if err := cryptossh.Unmarshal(channel.Data, &origin); err != nil {
-			return reverseChannel{}, err
-		}
-		return channel, nil
-	}
+	return reverseChannel{Type: sshprotocol.ChannelX11, Data: metadata}, nil
 }
 
 func externalReverse(metadata []byte) (reverseChannel, error) {

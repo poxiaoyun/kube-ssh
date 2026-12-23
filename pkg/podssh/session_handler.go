@@ -111,6 +111,8 @@ func (s *serverSession) handleRequest(request *cryptossh.Request) {
 		s.handleWindowChangeRequest(request)
 	case sshprotocol.RequestAgentForward:
 		s.handleAgentForwardRequest(request)
+	case sshprotocol.RequestX11:
+		s.handleX11ForwardRequest(request)
 	default:
 		s.handleExtensionRequest(request)
 	}
@@ -211,6 +213,10 @@ func (s *serverSession) handleAgentForwardRequest(request *cryptossh.Request) {
 	s.startBuiltinRequest(request, []string{helper.CommandAgent}, agentReverse, agentEnvironment)
 }
 
+func (s *serverSession) handleX11ForwardRequest(request *cryptossh.Request) {
+	s.startBuiltinRequest(request, []string{helper.CommandX11}, x11Reverse, x11Environment)
+}
+
 func (s *serverSession) handleExtensionRequest(request *cryptossh.Request) {
 	p := s.protocol
 	if p.extensionOptions.Disabled {
@@ -218,7 +224,7 @@ func (s *serverSession) handleExtensionRequest(request *cryptossh.Request) {
 		return
 	}
 	s.startExternalRequest(request, extension.KindRequests, request.Type,
-		extensionRequestRoute(request.Type), p.readExtensionEnvironment)
+		externalReverse, p.readExtensionEnvironment)
 }
 
 // startRequestListener authorizes one request listener, answers the SSH request with
@@ -326,6 +332,24 @@ func (s *serverSession) setExtensionEnv(env map[string]string) {
 func agentEnvironment(payload []byte) ([]byte, map[string]string, error) {
 	env := map[string]string{sshprotocol.EnvironmentSSHAuthSock: string(payload)}
 	if err := extension.ValidateEnvOverrides(env, []string{sshprotocol.EnvironmentSSHAuthSock}, true); err != nil {
+		return nil, nil, err
+	}
+	return nil, env, nil
+}
+
+func x11Environment(payload []byte) ([]byte, map[string]string, error) {
+	var reply struct {
+		Display    string
+		Xauthority string
+	}
+	if err := cryptossh.Unmarshal(payload, &reply); err != nil {
+		return nil, nil, err
+	}
+	env := map[string]string{
+		sshprotocol.EnvironmentDisplay:    reply.Display,
+		sshprotocol.EnvironmentXAuthority: reply.Xauthority,
+	}
+	if err := extension.ValidateEnvOverrides(env, []string{sshprotocol.EnvironmentDisplay, sshprotocol.EnvironmentXAuthority}, false); err != nil {
 		return nil, nil, err
 	}
 	return nil, env, nil

@@ -17,9 +17,16 @@ import (
 	"xiaoshiai.cn/kube-ssh/pkg/ioproxy"
 )
 
-// RunListener serves one agent or forward listener over conn. The first stream
-// sets up the listener; its EOF stops acceptance while open streams drain.
-// Closing the exec connection or cancelling ctx also stops the open streams.
+type openedListener struct {
+	listener net.Listener
+	reply    []byte
+	destroy  func()
+}
+
+// RunListener serves one agent, forward, or x11 listener over conn. The first
+// stream sets up the listener; its EOF stops acceptance while open streams
+// drain. Closing the exec connection or cancelling ctx also stops the open
+// streams.
 func RunListener(ctx context.Context, command string, conn io.ReadWriteCloser) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -48,30 +55,24 @@ func RunListener(ctx context.Context, command string, conn io.ReadWriteCloser) e
 	if err != nil {
 		return err
 	}
-	listener, reply, agentDir, err := openListener(ctx, command, request)
+	opened, err := openListener(ctx, command, request)
 	if err != nil {
 		return errors.Join(err, protocol.WriteReply(control, nil, err))
 	}
-	stop := sync.OnceFunc(func() {
-		_ = listener.Close()
-		if agentDir != "" {
-			_ = os.RemoveAll(agentDir)
-		}
-	})
-	defer stop()
-	if err := protocol.WriteReply(control, reply, nil); err != nil {
+	defer opened.destroy()
+	if err := protocol.WriteReply(control, opened.reply, nil); err != nil {
 		return err
 	}
 	// The gateway half-closes the control stream to stop new connections. The
 	// listener stops accepting while the connections it accepted keep draining.
 	go func() {
 		_, _ = io.Copy(io.Discard, control)
-		stop()
+		opened.destroy()
 	}()
 	var active sync.WaitGroup
 	defer active.Wait()
 	for {
-		accepted, err := listener.Accept()
+		accepted, err := opened.listener.Accept()
 		if err != nil {
 			break
 		}
@@ -82,54 +83,67 @@ func RunListener(ctx context.Context, command string, conn io.ReadWriteCloser) e
 		}
 		active.Go(func() { proxyListenerConn(ctx, raw, accepted) })
 	}
-	stop()
+	opened.destroy()
 	// yamux closes only its write side. Acknowledge the stop after the socket
 	// is gone.
 	return control.Close()
 }
 
-func openListener(ctx context.Context, command string, payload []byte) (net.Listener, []byte, string, error) {
+func openListener(ctx context.Context, command string, payload []byte) (openedListener, error) {
 	var config net.ListenConfig
 	switch command {
-	case "agent":
+	case CommandAgent:
 		if len(payload) != 0 {
-			return nil, nil, "", errors.New("agent request must be empty")
+			return openedListener{}, errors.New("agent request must be empty")
 		}
 		dir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "kube-ssh-agent-")
 		if err != nil {
-			return nil, nil, "", err
+			return openedListener{}, err
 		}
 		if err := os.Chmod(dir, 0o700); err != nil {
 			_ = os.RemoveAll(dir)
-			return nil, nil, "", err
+			return openedListener{}, err
 		}
 		path := filepath.Join(dir, "agent.sock")
 		listener, err := config.Listen(ctx, "unix", path)
 		if err != nil {
 			_ = os.RemoveAll(dir)
-			return nil, nil, "", err
+			return openedListener{}, err
 		}
-		return listener, []byte(path), dir, nil
-	case "forward":
+		return openedListener{
+			listener: listener,
+			reply:    []byte(path),
+			destroy: sync.OnceFunc(func() {
+				_ = listener.Close()
+				_ = os.RemoveAll(dir)
+			}),
+		}, nil
+	case CommandForward:
 		var request struct {
 			Host string
 			Port uint32
 		}
 		if err := ssh.Unmarshal(payload, &request); err != nil {
-			return nil, nil, "", fmt.Errorf("decode bind address: %w", err)
+			return openedListener{}, fmt.Errorf("decode bind address: %w", err)
 		}
 		if request.Port > 65535 {
-			return nil, nil, "", errors.New("port must be between 0 and 65535")
+			return openedListener{}, errors.New("port must be between 0 and 65535")
 		}
 		address := net.JoinHostPort(request.Host, strconv.FormatUint(uint64(request.Port), 10))
 		listener, err := config.Listen(ctx, "tcp", address)
 		if err != nil {
-			return nil, nil, "", err
+			return openedListener{}, err
 		}
 		port := uint32(listener.Addr().(*net.TCPAddr).Port)
-		return listener, ssh.Marshal(struct{ Port uint32 }{Port: port}), "", nil
+		return openedListener{
+			listener: listener,
+			reply:    ssh.Marshal(struct{ Port uint32 }{Port: port}),
+			destroy:  sync.OnceFunc(func() { _ = listener.Close() }),
+		}, nil
+	case CommandX11:
+		return openX11Listener(ctx, payload)
 	default:
-		return nil, nil, "", fmt.Errorf("unknown listener command %q", command)
+		return openedListener{}, fmt.Errorf("unknown listener command %q", command)
 	}
 }
 

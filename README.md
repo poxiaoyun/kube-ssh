@@ -83,7 +83,7 @@ probes instead.
 | Dynamic forwarding / SOCKS (`direct-tcpip`)                                | OpenSSH client SOCKS over local forwarding              |
 | Remote port forwarding (`tcpip-forward` / `forwarded-tcpip`)               | Listener through `kube-ssh-helper`                      |
 | Agent forwarding (`auth-agent-req@openssh.com` / `auth-agent@openssh.com`) | Agent socket through `kube-ssh-helper`                  |
-| X11 forwarding (`x11-req` / `x11`)                                         | External through `ssh_extension`; Pod through a container extension |
+| X11 forwarding (`x11-req` / `x11`)                                         | Display listener through `kube-ssh-helper`              |
 | `ssh-copy-id` / `authorized_keys` enrollment                               | Not supported; credentials are managed through `Access` |
 
 The table describes the SSH capabilities exposed to clients. With the `cri` transport,
@@ -94,8 +94,9 @@ sshd after authorization; unknown channel/request extensions additionally
 require the `ssh_extension` capability. Pod targets route unknown session
 requests, subsystems, and channels to the matching executable under the
 container extension roots. X11 forwarding on External targets also requires
-`X11Forwarding yes` and `xauth` on the upstream sshd; Pod X11 forwarding
-requires a container `requests/x11-req` extension and `ssh_extension`.
+`X11Forwarding yes` and `xauth` on the upstream sshd; Pod and Node X11
+forwarding is built into `kube-ssh-helper` (`x11_forward` capability) and
+requires no `sshd` or `xauth` inside the target container.
 
 ## SSH Proxy
 

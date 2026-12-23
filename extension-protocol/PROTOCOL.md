@@ -58,12 +58,9 @@ The `string` and `uint32` fields below follow SSH encoding (four-byte big-endian
 | --- | --- | --- | --- |
 | agent | empty | socket path bytes | empty; type is `auth-agent@openssh.com` |
 | remote forwarding | SSH `tcpip-forward` payload | `uint32` actual port | origin `string`, origin `uint32`; type is `forwarded-tcpip` |
+| x11 | SSH `x11-req` payload | display `string` and xauthority `string` | origin `string`, origin `uint32`; type is `x11` |
 | external channel | SSH channel extra data | empty | same as external request |
 | external request | raw SSH request payload | SSH `string` reply bytes and `string` environment bytes | SSH `string` channel type and `string` channel extra data |
 | external subsystem | empty | empty | same as external request |
 
 Environment bytes contain `NAME=VALUE` entries separated by NUL, with no trailing delimiter. The gateway validates entries before applying them. Successful reverse channel replies have empty payloads.
-
-For `x11-req`, the external request's reverse metadata names `x11` and carries
-the standard SSH origin `string` and `uint32`. The gateway rejects other
-channel types for that request.

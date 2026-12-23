@@ -416,6 +416,7 @@ const (
 	CapabilityLocalForward  Capability = "local_forward"
 	CapabilityRemoteForward Capability = "remote_forward"
 	CapabilityAgentForward  Capability = "agent_forward"
+	CapabilityX11Forward    Capability = "x11_forward"
 	CapabilitySSHExtension  Capability = "ssh_extension"
 )
 

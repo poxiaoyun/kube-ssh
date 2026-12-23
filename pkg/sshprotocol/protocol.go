@@ -15,6 +15,7 @@ const (
 	ChannelDirectTCPIP    = "direct-tcpip"
 	ChannelForwardedTCPIP = "forwarded-tcpip"
 	ChannelAgent          = "auth-agent@openssh.com"
+	ChannelX11            = "x11"
 )
 
 // SSH request type identifiers shared by connection protocol adapters.
@@ -32,6 +33,7 @@ const (
 	RequestTCPIPForward       = "tcpip-forward"
 	RequestCancelTCPIPForward = "cancel-tcpip-forward"
 	RequestAgentForward       = "auth-agent-req@openssh.com"
+	RequestX11                = "x11-req"
 	RequestKeepalive          = "keepalive@openssh.com"
 	RequestNoMoreSessions     = "no-more-sessions@openssh.com"
 )
@@ -53,8 +55,12 @@ func IsSCPCommand(argv []string) bool {
 	return false
 }
 
-// EnvironmentSSHAuthSock is the environment variable used by SSH agent forwarding.
-const EnvironmentSSHAuthSock = "SSH_AUTH_SOCK"
+// Standard environment variables managed by built-in forwarding handlers.
+const (
+	EnvironmentSSHAuthSock = "SSH_AUTH_SOCK"
+	EnvironmentDisplay     = "DISPLAY"
+	EnvironmentXAuthority  = "XAUTHORITY"
+)
 
 // ConnectionProtocol handles the complete protocol lifecycle of one SSH
 // connection after authentication and target resolution.

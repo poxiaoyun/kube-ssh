@@ -32,7 +32,7 @@ func main() {
 	case helper.CommandSFTP, helper.CommandSCP, helper.CommandDial:
 		exitCode = 1
 		err = helper.RunRawCommand(ctx, command, os.Args[2:], os.Stdin, os.Stdout)
-	case helper.CommandAgent, helper.CommandForward:
+	case helper.CommandAgent, helper.CommandForward, helper.CommandX11:
 		err = helper.RunListener(ctx, command, extensionprotocol.NewStdioConn(os.Stdin, os.Stdout))
 	default:
 		err = fmt.Errorf("unsupported helper command: %s", command)

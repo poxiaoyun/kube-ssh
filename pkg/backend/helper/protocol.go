@@ -26,6 +26,8 @@ const (
 	CommandAgent = "agent"
 	// CommandForward listens for forwarded TCP connections.
 	CommandForward = "forward"
+	// CommandX11 listens for forwarded X11 display connections.
+	CommandX11 = "x11"
 
 	CapabilityExecExtension = "exec-extension"
 )
@@ -58,7 +60,7 @@ func CurrentManifest() Manifest {
 
 // Capabilities returns an independent list of the helper's supported operations.
 func Capabilities() []string {
-	return []string{CapabilityExecExtension, CommandSFTP, CommandSCP, CommandDial, CommandAgent, CommandForward}
+	return []string{CapabilityExecExtension, CommandSFTP, CommandSCP, CommandDial, CommandAgent, CommandForward, CommandX11}
 }
 
 // VerifyManifest decodes the JSON output of "kube-ssh-helper version" and

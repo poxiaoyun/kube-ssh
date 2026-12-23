@@ -69,12 +69,13 @@ func TestIsReservedChannel(t *testing.T) {
 		sshprotocol.ChannelDirectTCPIP,
 		sshprotocol.ChannelForwardedTCPIP,
 		sshprotocol.ChannelAgent,
+		sshprotocol.ChannelX11,
 	} {
 		if !extension.IsReservedChannel(reserved) {
 			t.Fatalf("IsReservedChannel(%q) = false, want true", reserved)
 		}
 	}
-	for _, allowed := range []string{"x11", "custom@example.com"} {
+	for _, allowed := range []string{"custom@example.com"} {
 		if extension.IsReservedChannel(allowed) {
 			t.Fatalf("IsReservedChannel(%q) = true, want false", allowed)
 		}

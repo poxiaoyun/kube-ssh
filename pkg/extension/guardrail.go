@@ -39,7 +39,8 @@ func IsReservedChannel(channelType string) bool {
 	case sshprotocol.ChannelSession,
 		sshprotocol.ChannelDirectTCPIP,
 		sshprotocol.ChannelForwardedTCPIP,
-		sshprotocol.ChannelAgent:
+		sshprotocol.ChannelAgent,
+		sshprotocol.ChannelX11:
 		return true
 	default:
 		return false
