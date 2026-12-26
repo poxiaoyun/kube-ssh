@@ -1,7 +1,5 @@
 # kube-ssh Development Entry
 
-- Load the workspace guidance from the adjacent `../AGENTS.md` and
-  `../AGENTS/AGENTS.md` first.
 - Before changing SSH protocol handling, the Pod backend, container extension
   wiring, authentication, authorization, audit, or deployment, read
   [DESIGN.md](DESIGN.md) and [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md).
